@@ -1,13 +1,16 @@
 import SwiftUI
 import UIKit
 import Photos
-import Vision
+import VisionKit
+import ImageIO
 import CoreLocation
+import LinkPresentation
 
 /// 大图查看器（iOS 27 液态玻璃简约风）
 /// 顶部：圆形返回 + 胶囊地点/日期 + 圆形更多
-/// 底部：圆形分享 + 胶囊三按钮（收藏/OCR/编辑）+ 圆形删除
-/// 支持：从缩略图原生缩放转场进入/退出、左右翻页、双击/捏合缩放、长按识别文字、编辑
+/// 底部：圆形分享 + 胶囊三按钮（收藏/信息/调整）+ 圆形删除
+/// 支持：从缩略图原生缩放转场进入/退出、左右翻页、双击/捏合缩放、
+///       长按用系统「实况文本」选中文字（不是自建面板）、上滑分享、查看信息
 struct PhotoDetailView: View {
     @State private var assets: [PHAsset]
     @State private var currentIndex: Int
@@ -19,8 +22,8 @@ struct PhotoDetailView: View {
     @State private var errorMessage: String?
     @State private var toastText: String?
     @State private var showEditor = false
-    @State private var ocrTexts: [String] = []
-    @State private var showOcr = false
+    /// 信息面板（对应系统照片底部的 ⓘ）
+    @State private var showInfo = false
     /// 反地理编码得到的地名（对应截图里顶部胶囊的第一行）
     @State private var placeName: String = "未记录位置"
 
@@ -75,17 +78,26 @@ struct PhotoDetailView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
 
-                    // 大图（翻页 + 缩放 + 长按识别）
+                    // 大图（翻页 + 缩放 + 系统实况文本）
                     TabView(selection: $currentIndex) {
                         ForEach(Array(assets.enumerated()), id: \.offset) { index, asset in
-                            ZoomablePhotoView(asset: asset, onLongPress: {
-                                recognizeText(in: asset)
-                            })
-                            .tag(index)
+                            ZoomablePhotoView(asset: asset)
+                                .tag(index)
                         }
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
                     .frame(maxHeight: .infinity)
+                    // 在图片上向上滑 → 打开系统分享面板。
+                    // 用 simultaneousGesture 才不会和 TabView 的左右翻页抢手势
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 30)
+                            .onEnded { value in
+                                let dy = value.translation.height
+                                let dx = value.translation.width
+                                guard dy < -80, abs(dy) > abs(dx) else { return }
+                                shareCurrent()
+                            }
+                    )
 
                     // 缩略图胶片条
                     GeometryReader { geo in
@@ -102,15 +114,14 @@ struct PhotoDetailView: View {
                     }
                     .frame(height: 52)
 
-                    // 底部工具栏
+                    // 底部工具栏：分享圆钮 + 胶囊（收藏 / 信息 / 调整）+ 删除圆钮
                     HStack(spacing: 16) {
                         roundButton(system: "square.and.arrow.up") { shareCurrent() }
                         HStack(spacing: 4) {
                             pillButton(system: isFavorite ? "heart.fill" : "heart",
                                        tint: isFavorite ? .orange : .primary) { toggleFavorite() }
-                            pillButton(system: "info.circle") {
-                                if let a = currentAsset { recognizeText(in: a) }
-                            }
+                            // ⓘ 是「信息」入口（和系统照片一致），不再拿去触发识别文字
+                            pillButton(system: "info.circle") { showInfo = true }
                             pillButton(system: "slider.horizontal.3") { showEditor = true }
                         }
                         .padding(.horizontal, 6)
@@ -147,6 +158,8 @@ struct PhotoDetailView: View {
         }
         // 页面自带顶部栏，隐藏系统导航栏避免双层
         .toolbar(.hidden, for: .navigationBar)
+        // 看图时隐藏系统标签栏（iOS 26 的 TabView 不会像 UIKit 那样自动隐藏）
+        .toolbar(.hidden, for: .tabBar)
         .onAppear {
             favoriteIDs = FavoritesStore.load()
             updatePlaceName()
@@ -159,9 +172,14 @@ struct PhotoDetailView: View {
                 }
             }
         }
-        .sheet(isPresented: $showOcr) {
-            OcrResultView(texts: ocrTexts)
-                .presentationDetents([.medium, .large])
+        // 信息面板：从底部上滑盖住半屏，跟系统照片的 ⓘ 一致
+        .sheet(isPresented: $showInfo) {
+            if let asset = currentAsset {
+                PhotoInfoSheet(asset: asset, placeName: placeName)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.hidden)
+                    .presentationCornerRadius(20)
+            }
         }
         .confirmationDialog("移到最近删除？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button("删除", role: .destructive) { deleteCurrent() }
@@ -258,9 +276,28 @@ struct PhotoDetailView: View {
 
     private func shareCurrent() {
         guard let a = currentAsset else { return }
-        requestFullImage(a) { img in
-            guard let img else { errorMessage = "无法读取这张照片"; return }
-            shareItems = [img]; showShare = true
+        // 必须传「文件 URL」而不是 UIImage：
+        // UIActivityViewController 拿到 UIImage 时只知道"有个图片对象"，
+        // 头部会显示通用图标，活动列表也只有精简几项；
+        // 传照片原文件才能在头部显示照片预览，并给出「存储图像 / 拷贝照片 /
+        // 添加到相簿 / 用作墙纸 / 打印」这整套系统照片活动。
+        DispatchQueue.global(qos: .userInitiated).async {
+            let url = ShareFileExporter.export(a)
+            DispatchQueue.main.async {
+                if let url {
+                    // 用 item source 而不是裸 URL：可以给分享面板补上
+                    // 「1 张照片」标题 + 照片缩略图，头部就和系统照片 App 一样了
+                    shareItems = [PhotoShareItem(url: url)]
+                    showShare = true
+                } else {
+                    // 导出失败（iCloud 图未下载等）时退回传图片本身，至少能分享
+                    requestFullImage(a) { img in
+                        guard let img else { errorMessage = "无法读取这张照片"; return }
+                        shareItems = [img]
+                        showShare = true
+                    }
+                }
+            }
         }
     }
 
@@ -309,50 +346,38 @@ struct PhotoDetailView: View {
     }
 
     /// 在系统照片 App 中打开（系统原生编辑器入口）
+    /// 说明：iOS 没有公开 API 能直接跳到「某张照片的编辑界面」，
+    /// 只能拉起照片 App 本身。这里按兼容性依次尝试两个 scheme：
+    /// photos-redirect:// 兼容性最好，photos:// 在部分系统版本会被拒。
+    /// 注意 open 不需要 Info.plist 白名单（只有 canOpenURL 需要），
+    /// 所以这里不再用 canOpenURL 判断——之前正是它误判导致报「无法打开系统照片」。
     private func openInPhotos() {
-        guard let url = URL(string: "photos://") else { return }
-        if UIApplication.shared.canOpenURL(url) {
-            UIApplication.shared.open(url)
-        } else {
-            toast("无法打开系统照片")
+        // 等菜单收起动画结束再跳转，否则 open 可能被 dismiss 过程吞掉
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            openPhotoApp(attempts: ["photos-redirect://", "photos://"])
         }
     }
 
-    // MARK: - 长按识别文字（Vision OCR）
-    private func recognizeText(in asset: PHAsset) {
-        let options = PHImageRequestOptions()
-        options.deliveryMode = .highQualityFormat
-        options.isNetworkAccessAllowed = true
-        options.resizeMode = .fast
-        // 缩到长边 2200 足够 OCR，避免全分辨率解码卡顿
-        PHImageManager.default().requestImage(
-            for: asset, targetSize: CGSize(width: 2200, height: 2200),
-            contentMode: .aspectFit, options: options
-        ) { img, info in
-            if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded { return }
-            guard let cg = img?.cgImage else {
-                DispatchQueue.main.async {
-                    ocrTexts = []
-                    showOcr = true
-                }
-                return
-            }
-            // OCR 是重计算，必须放后台队列，避免阻塞主线程
-            DispatchQueue.global(qos: .userInitiated).async {
-                let request = VNRecognizeTextRequest()
-                request.recognitionLevel = .accurate
-                request.recognitionLanguages = ["zh-Hans", "en-US"]
-                request.usesLanguageCorrection = true
-                let handler = VNImageRequestHandler(cgImage: cg, options: [:])
-                try? handler.perform([request])
-                let texts = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-                DispatchQueue.main.async {
-                    ocrTexts = texts
-                    showOcr = true
+    private func openPhotoApp(attempts: [String]) {
+        guard let scheme = attempts.first, let url = URL(string: scheme) else {
+            toast("无法打开系统照片")
+            return
+        }
+        let rest = Array(attempts.dropFirst())
+        UIApplication.shared.open(url, options: [:]) { ok in
+            DispatchQueue.main.async {
+                if ok {
+                    toast("已打开照片 App，请找到这张照片继续编辑")
+                } else {
+                    openPhotoApp(attempts: rest)
                 }
             }
         }
     }
+
+    // 识别文字不再走这里的自建面板：
+    // 大图本身用 VisionKit 的 ImageAnalysisOverlayView（见文件末尾 ZoomablePhotoView），
+    // 长按图片里的文字就是系统「实况文本」——蓝框选中 + 拷贝/全选/查询/翻译菜单。
 
     private func toast(_ text: String) {
         toastText = text
@@ -364,41 +389,366 @@ struct PhotoDetailView: View {
 struct ShareSheet: UIViewControllerRepresentable {
     let activityItems: [Any]
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+        let vc = UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+        return vc
     }
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
-/// OCR 结果面板
-struct OcrResultView: View {
-    let texts: [String]
+/// 分享面板里的一个「照片条目」。
+/// 实现 `UIActivityItemSource` 的目的是补 LinkMetadata：
+/// 系统照片 App 的分享面板头部会显示「已选择 1 张照片」+ 照片缩略图，
+/// 第三方 App 只有提供 metadata 才能得到同样的头部（否则是一行文件名 + 通用图标）。
+final class PhotoShareItem: NSObject, UIActivityItemSource {
+    private let url: URL
+    init(url: URL) { self.url = url }
+
+    func activityViewControllerPlaceholderItem(_ activityViewController: UIActivityViewController) -> Any {
+        url
+    }
+
+    func activityViewController(_ activityViewController: UIActivityViewController,
+                                itemForActivityType activityType: UIActivity.ActivityType?) -> Any? {
+        url
+    }
+
+    func activityViewControllerLinkMetadata(_ activityViewController: UIActivityViewController) -> LPLinkMetadata? {
+        let meta = LPLinkMetadata()
+        meta.title = "1 张照片"
+        meta.originalURL = url
+        // 用文件本身做预览图，不再额外请求一次图片
+        meta.imageProvider = NSItemProvider(contentsOf: url)
+        return meta
+    }
+}
+
+/// 把相册里的照片导出成临时文件，用于系统分享。
+/// 只有拿到「真实照片文件」时，系统分享面板才会显示照片预览与完整的照片动作集。
+enum ShareFileExporter {
+    static func export(_ asset: PHAsset) -> URL? {
+        let resources = PHAssetResource.assetResources(for: asset)
+        // 优先取原始照片资源（编辑过的照片取全尺寸版本）
+        let resource = resources.first(where: { $0.type == .fullSizePhoto })
+            ?? resources.first(where: { $0.type == .photo })
+            ?? resources.first
+        guard let resource else { return nil }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("TimeAlbumShare", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        // 用原始文件名，分享面板头部才不会显示成通用文档/App 图标
+        let url = dir.appendingPathComponent(resource.originalFilename)
+        try? FileManager.default.removeItem(at: url)
+
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+
+        let semaphore = DispatchSemaphore(value: 0)
+        var success = false
+        PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options) { error in
+            success = (error == nil)
+            semaphore.signal()
+        }
+        // 在后台队列调用；最多等 30 秒（iCloud 原图可能较慢）
+        if semaphore.wait(timeout: .now() + 30) == .timedOut { return nil }
+        return success ? url : nil
+    }
+}
+
+/// 照片信息面板（对应系统照片底部的 ⓘ）
+/// 结构照系统照片：上方照片 → 添加说明 → 信息卡片（日期 / 文件名 / 相机 / 镜头 / 尺寸）→ 添加位置
+struct PhotoInfoSheet: View {
+    let asset: PHAsset
+    let placeName: String
     @Environment(\.dismiss) private var dismiss
+
+    @State private var meta = PhotoMeta()
+    @State private var note: String = ""
+
+    private var dateLine: String {
+        guard let d = asset.creationDate else { return "未记录日期" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy年M月d日 EEEE "
+        let t = DateFormatter()
+        t.locale = Locale(identifier: "zh_CN")
+        t.timeStyle = .short
+        return f.string(from: d) + t.string(from: d)
+    }
+
+    /// 镜头行：优先镜头型号，其次 EXIF 明细，都没有才显示「无镜头信息」
+    private var lensLine: String {
+        if !meta.lens.isEmpty { return meta.lens }
+        if !meta.exifDetail.isEmpty { return meta.exifDetail }
+        return "无镜头信息"
+    }
+
+    private var sizeLine: String {
+        let mp = Double(asset.pixelWidth * asset.pixelHeight) / 1_000_000
+        var parts: [String] = []
+        if mp >= 0.95 { parts.append("\(Int(mp.rounded())) MP") }
+        parts.append("\(asset.pixelWidth) × \(asset.pixelHeight)")
+        if !meta.fileSize.isEmpty { parts.append(meta.fileSize) }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
-        NavigationStack {
-            List {
-                if texts.isEmpty {
-                    Text("这张照片里没有识别到文字").foregroundStyle(.secondary)
-                } else {
-                    Section("识别到的文字") {
-                        ForEach(texts, id: \.self) { t in
-                            HStack {
-                                Text(t)
-                                Spacer()
-                                Button("复制") { UIPasteboard.general.string = t }
+        ZStack(alignment: .top) {
+            Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    // 顶部大图
+                    PhotoInfoHeader(asset: asset)
+                        .frame(height: 380)
+                        .frame(maxWidth: .infinity)
+                        .clipped()
+
+                    VStack(spacing: 12) {
+                        // 添加说明
+                        TextField("添加说明", text: $note, axis: .vertical)
+                            .font(.subheadline)
+                            .lineLimit(1...4)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 13)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                                        in: RoundedRectangle(cornerRadius: 14))
+
+                        // 信息卡片
+                        VStack(spacing: 0) {
+                            infoRow {
+                                HStack {
+                                    Text(dateLine)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.primary)
+                                    Spacer()
+                                    Button("调整") { openInPhotos() }
+                                        .font(.subheadline)
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                            }
+
+                            divider
+
+                            infoRow {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "icloud")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                    Text(meta.fileName.isEmpty ? "—" : meta.fileName)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                }
+                            }
+
+                            divider
+
+                            infoRow {
+                                Text(meta.camera.isEmpty ? "无相机信息" : meta.camera)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                            }
+
+                            divider
+
+                            infoRow {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(lensLine)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.primary)
+                                    Text(sizeLine)
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
+                        .background(Color(uiColor: .secondarySystemGroupedBackground),
+                                    in: RoundedRectangle(cornerRadius: 14))
+
+                        // 添加位置
+                        Button {
+                            openInPhotos()
+                        } label: {
+                            HStack(spacing: 8) {
+                                if placeName == "未记录位置" {
+                                    Text("添加位置...")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Color.accentColor)
+                                } else {
+                                    Image(systemName: "location.fill")
+                                        .font(.footnote)
+                                        .foregroundStyle(Color.accentColor)
+                                    Text(placeName)
+                                        .font(.subheadline)
+                                        .foregroundStyle(Color.accentColor)
+                                    Spacer()
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 13)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground),
+                                        in: RoundedRectangle(cornerRadius: 14))
+                        }
+                        .buttonStyle(.plain)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    .padding(.bottom, 40)
                 }
             }
-            .navigationTitle("识别文字")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+            .ignoresSafeArea(edges: .top)
+
+            // 关闭按钮浮在照片上
+            HStack {
+                Spacer()
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 32, height: 32)
+                        .liquidGlass(Circle(), interactive: true)
                 }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 60)
+        }
+        .task(id: asset.localIdentifier) { loadMeta() }
+    }
+
+    private var divider: some View {
+        Rectangle()
+            .fill(Color(uiColor: .separator).opacity(0.45))
+            .frame(height: 0.5)
+            .padding(.leading, 14)
+    }
+
+    @ViewBuilder
+    private func infoRow<C: View>(@ViewBuilder content: () -> C) -> some View {
+        HStack {
+            content()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 13)
+    }
+
+    /// 「调整」/「添加位置」都只是把用户带到系统照片继续处理：
+    /// iOS 没有开放「编辑某张照片的时间/位置」的接口
+    private func openInPhotos() {
+        // 不用 canOpenURL 预判：它对 photos:// 常常返回 false，
+        // 上轮「在系统照片中编辑」报错就是这么来的
+        guard let url = URL(string: "photos-redirect://") else { return }
+        UIApplication.shared.open(url, options: [:]) { ok in
+            if !ok, let fallback = URL(string: "photos://") {
+                UIApplication.shared.open(fallback)
             }
         }
     }
+
+    private func loadMeta() {
+        var base = PhotoMeta()
+        base.pixelWidth = asset.pixelWidth
+        base.pixelHeight = asset.pixelHeight
+        if let r = PHAssetResource.assetResources(for: asset).first {
+            base.fileName = r.originalFilename
+        }
+        meta = base
+
+        let opts = PHImageRequestOptions()
+        opts.isNetworkAccessAllowed = true
+        opts.deliveryMode = .highQualityFormat
+        PHImageManager.default().requestImageDataAndOrientation(for: asset, options: opts) { data, _, _, _ in
+            guard let data else { return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                var parsed = base
+                parsed.fileSize = ByteCountFormatter.string(
+                    fromByteCount: Int64(data.count), countStyle: .file)
+
+                // CGImageSource 返回 CFDictionary，桥成 [String: Any] 取值最稳
+                if let src = CGImageSourceCreateWithData(data as CFData, nil),
+                   let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any] {
+
+                    if let exif = props[kCGImagePropertyExifDictionary as String] as? [String: Any] {
+                        var parts: [String] = []
+                        if let f = exif[kCGImagePropertyExifFNumber as String] as? Double {
+                            parts.append("ƒ/\(String(format: "%.1f", f))")
+                        }
+                        if let e = exif[kCGImagePropertyExifExposureTime as String] as? Double, e > 0 {
+                            parts.append(e < 1 ? "1/\(Int((1 / e).rounded())) s"
+                                               : "\(String(format: "%.1f", e)) s")
+                        }
+                        if let iso = (exif[kCGImagePropertyExifISOSpeedRatings as String] as? [NSNumber])?.first {
+                            parts.append("ISO \(iso.intValue)")
+                        }
+                        if let fl = exif[kCGImagePropertyExifFocalLength as String] as? Double {
+                            parts.append("\(Int(fl.rounded())) mm")
+                        }
+                        parsed.exifDetail = parts.joined(separator: " · ")
+                        if let lens = exif[kCGImagePropertyExifLensModel as String] as? String,
+                           !lens.isEmpty {
+                            parsed.lens = lens
+                        }
+                    }
+
+                    if let tiff = props[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
+                        // Make 通常是 "Apple"，Model 才是 "iPhone 15 Pro"
+                        let make = tiff[kCGImagePropertyTIFFMake as String] as? String ?? ""
+                        let model = tiff[kCGImagePropertyTIFFModel as String] as? String ?? ""
+                        parsed.camera = model.isEmpty ? make : model
+                        if !make.isEmpty, !model.isEmpty, !model.lowercased().contains(make.lowercased()) {
+                            parsed.camera = "\(make) \(model)"
+                        }
+                    }
+                }
+                DispatchQueue.main.async { meta = parsed }
+            }
+        }
+    }
+}
+
+/// 信息面板顶部的照片
+struct PhotoInfoHeader: View {
+    let asset: PHAsset
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Rectangle().fill(Color(uiColor: .tertiarySystemFill))
+            }
+        }
+        .clipped()
+        .task(id: asset.localIdentifier) {
+            let opts = PHImageRequestOptions()
+            opts.isNetworkAccessAllowed = true
+            opts.deliveryMode = .highQualityFormat
+            PHImageManager.default().requestImage(
+                for: asset, targetSize: CGSize(width: 1200, height: 1200),
+                contentMode: .aspectFill, options: opts
+            ) { img, info in
+                if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded { return }
+                guard let img else { return }
+                DispatchQueue.main.async { image = img }
+            }
+        }
+    }
+}
+
+/// 信息面板要展示的元数据
+struct PhotoMeta {
+    var fileName: String = ""
+    var pixelWidth: Int = 0
+    var pixelHeight: Int = 0
+    var fileSize: String = ""
+    var camera: String = ""
+    var lens: String = ""
+    var exifDetail: String = ""
 }
 
 /// 缩略图胶片条单元
@@ -432,35 +782,53 @@ struct FilmThumb: View {
     }
 }
 
-/// 支持捏合缩放 + 长按的大图
+/// 大图：系统「实况文本」+ 捏合/双击缩放
+///
+/// 长按图片里的文字时，由 VisionKit 的 `ImageAnalysisOverlayView` 接管：
+/// 文字会被系统自己框成蓝色高亮，底下弹出「拷贝 / 全选 / 查询 / 翻译 ›」——
+/// 这就是系统照片 App 的那一套，不是我们画的。之前是自建一个「识别到的文字」列表，
+/// 交互完全不对。
 struct ZoomablePhotoView: View {
     let asset: PHAsset
-    let onLongPress: () -> Void
     @State private var image: UIImage?
     @State private var scale: CGFloat = 1
     @State private var lastScale: CGFloat = 1
 
     var body: some View {
-        Group {
-            if let image {
-                Image(uiImage: image)
-                    .resizable().scaledToFit()
-                    .scaleEffect(scale)
-                    .gesture(
-                        MagnificationGesture()
-                            .onChanged { scale = lastScale * $0 }
-                            .onEnded { _ in
-                                lastScale = max(1, min(scale, 5))
-                                withAnimation { scale = lastScale }
-                            }
+        GeometryReader { geo in
+            ZStack {
+                if let image {
+                    LiveTextImageView(
+                        image: image,
+                        // 放大状态下关掉字框，避免字框不跟随 scaleEffect 而错位
+                        interactionsEnabled: scale <= 1.01
                     )
-                    .onTapGesture(count: 2) {
-                        withAnimation { scale = scale > 1 ? 1 : 2.5; lastScale = scale }
-                    }
-                    .onLongPressGesture(minimumDuration: 0.5, perform: onLongPress)
-            } else {
-                ProgressView()
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .scaleEffect(scale)
+                } else {
+                    ProgressView()
+                }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                MagnificationGesture()
+                    .onChanged { v in scale = min(6, max(0.7, lastScale * v)) }
+                    .onEnded { _ in
+                        lastScale = min(6, max(1, scale))
+                        withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.85)) {
+                            scale = lastScale
+                        }
+                    }
+            )
+            .simultaneousGesture(
+                TapGesture(count: 2).onEnded {
+                    withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.85)) {
+                        scale = scale > 1 ? 1 : 2.5
+                    }
+                    lastScale = scale
+                }
+            )
         }
         .task(id: asset.localIdentifier) {
             let options = PHImageRequestOptions()
@@ -478,6 +846,84 @@ struct ZoomablePhotoView: View {
                 DispatchQueue.main.async { image = img }
             }
         }
+    }
+}
+
+/// 把 UIImage 交给 VisionKit 的实况文本层。
+///
+/// `ImageAnalysisOverlayView` 是 iOS 16 起的系统控件（系统「照片」「相机」长按识字的同一个实现）：
+/// 设置 `analysis` 之后，长按图片里的文字会出现系统的蓝色选中框与
+/// 「拷贝 / 全选 / 查询 / 翻译」菜单，并支持拖选、点按选词。
+final class LiveTextContainer: UIView {
+    private let imageView = UIImageView()
+    private let overlay = ImageAnalysisOverlayView()
+    private var analyzedImage: ObjectIdentifier?
+    private var task: Task<Void, Never>?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+
+        imageView.contentMode = .scaleAspectFit
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(imageView)
+
+        overlay.translatesAutoresizingMaskIntoConstraints = false
+        overlay.trackingImageView = imageView
+        // .automatic = 文字选中 + 电话/地址/链接等数据检测，和系统照片一致
+        overlay.preferredInteractionTypes = .automatic
+        addSubview(overlay)
+
+        NSLayoutConstraint.activate([
+            imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            imageView.topAnchor.constraint(equalTo: topAnchor),
+            imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            overlay.leadingAnchor.constraint(equalTo: leadingAnchor),
+            overlay.trailingAnchor.constraint(equalTo: trailingAnchor),
+            overlay.topAnchor.constraint(equalTo: topAnchor),
+            overlay.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setImage(_ image: UIImage, interactionsEnabled: Bool) {
+        overlay.isUserInteractionEnabled = interactionsEnabled
+        overlay.preferredInteractionTypes = interactionsEnabled ? .automatic : []
+
+        let id = ObjectIdentifier(image)
+        guard analyzedImage != id else { return }
+        analyzedImage = id
+
+        imageView.image = image
+        overlay.analysis = nil
+        task?.cancel()
+
+        guard let cg = image.cgImage else { return }
+        task = Task { @MainActor [weak self] in
+            let configuration = ImageAnalyzer.Configuration([.text])
+            let analyzer = ImageAnalyzer()
+            guard let result = try? await analyzer.analyze(
+                cg, orientation: .up, configuration: configuration
+            ) else { return }
+            guard !Task.isCancelled, let self else { return }
+            self.overlay.analysis = result
+        }
+    }
+}
+
+struct LiveTextImageView: UIViewRepresentable {
+    let image: UIImage
+    var interactionsEnabled: Bool = true
+
+    func makeUIView(context: Context) -> LiveTextContainer {
+        LiveTextContainer()
+    }
+
+    func updateUIView(_ uiView: LiveTextContainer, context: Context) {
+        uiView.setImage(image, interactionsEnabled: interactionsEnabled)
     }
 }
 
