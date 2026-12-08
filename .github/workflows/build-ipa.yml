@@ -1,0 +1,47 @@
+name: Build Unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Archive (unsigned)
+        run: |
+          xcodebuild \
+            -project TimeAlbum.xcodeproj \
+            -scheme TimeAlbum \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/TimeAlbum.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            archive
+
+      - name: Export unsigned IPA
+        run: |
+          mkdir -p export/Payload
+          cp -R "$PWD/build/TimeAlbum.xcarchive/Products/Applications/TimeAlbum.app" export/Payload/
+          cd export
+          zip -qry TimeAlbum.ipa Payload
+          echo "IPA 产物："
+          ls -lh TimeAlbum.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TimeAlbum-unsigned-ipa
+          path: export/TimeAlbum.ipa
+          retention-days: 90
