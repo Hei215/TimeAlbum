@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDisplayName</key>
+	<string>相册</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>需要访问照片，才能按拍摄日期把照片分组展示。照片只在本机处理，不会上传。</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
@@ -9,6 +11,7 @@
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>photos</string>
+		<string>photos-redirect</string>
 	</array>
 </dict>
 </plist>
