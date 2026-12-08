@@ -9,6 +9,14 @@ workflows:
     scripts:
       - name: Show Xcode version
         script: xcodebuild -version
+      - name: Ensure app icon
+        script: |
+          ICON="TimeAlbum/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
+          if [ ! -f "$ICON" ]; then
+            curl -fsSL -o "$ICON" "https://aka.doubaocdn.com/s/ONFek9OwQM" || echo "icon download failed, continuing"
+          fi
+          ls -l "$ICON" || true
+          file "$ICON" || true
       - name: Archive (unsigned)
         script: |
           xcodebuild \
