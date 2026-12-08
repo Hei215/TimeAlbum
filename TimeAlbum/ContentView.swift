@@ -50,7 +50,9 @@ struct ContentView: View {
             }
         }
         .fullScreenCover(item: $viewingGroup) { group in
-            PhotoDetailView(assets: group.assets, startIndex: startIndex)
+            PhotoDetailView(assets: group.assets, startIndex: startIndex) {
+                Task { await photoManager.loadPhotos() }
+            }
         }
     }
 
