@@ -24,13 +24,12 @@ struct PhotoThumbnailView: View {
             options.isNetworkAccessAllowed = true
             options.deliveryMode = .opportunistic
             options.resizeMode = .fast
-            _ = await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                PHImageManager.default().requestImage(
-                    for: asset, targetSize: target, contentMode: .aspectFill, options: options
-                ) { img, _ in
-                    if let img { image = img }
-                    cont.resume()
-                }
+            // 回调式加载：.opportunistic 会回调多次（先低清后高清），
+            // 用 withCheckedContinuation 会因重复 resume 崩溃；直接赋值，高清图自然覆盖低清图
+            PHImageManager.default().requestImage(
+                for: asset, targetSize: target, contentMode: .aspectFill, options: options
+            ) { img, _ in
+                if let img { image = img }
             }
         }
     }

@@ -7,7 +7,7 @@ struct TrashView: View {
     @ObservedObject var photoManager: PhotoManager
     @State private var showClearConfirm = false
     @State private var errorMessage: String?
-    @State private var previewAsset: PHAsset?
+    @State private var previewAsset: IdentifiableAsset?
 
     var body: some View {
         Group {
@@ -61,15 +61,15 @@ struct TrashView: View {
         } message: {
             Text(errorMessage ?? "")
         }
-        .fullScreenCover(item: $previewAsset) { asset in
-            TrashPreviewView(asset: asset, onClose: { previewAsset = nil })
+        .fullScreenCover(item: $previewAsset) { wrapper in
+            TrashPreviewView(asset: wrapper.asset, onClose: { previewAsset = nil })
         }
     }
 
     private func trashRow(_ item: TrashedPhoto) -> some View {
         HStack(spacing: 12) {
             Button {
-                previewAsset = item.asset
+                previewAsset = IdentifiableAsset(item.asset)
             } label: {
                 TrashThumbView(asset: item.asset)
                     .frame(width: 56, height: 56)
@@ -150,14 +150,11 @@ struct TrashFullImageView: View {
             let options = PHImageRequestOptions()
             options.deliveryMode = .highQualityFormat
             options.isNetworkAccessAllowed = true
-            _ = await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                PHImageManager.default().requestImage(
-                    for: asset, targetSize: PHImageManagerMaximumSize,
-                    contentMode: .aspectFit, options: options
-                ) { img, _ in
-                    if let img { image = img }
-                    cont.resume()
-                }
+            PHImageManager.default().requestImage(
+                for: asset, targetSize: PHImageManagerMaximumSize,
+                contentMode: .aspectFit, options: options
+            ) { img, _ in
+                if let img { image = img }
             }
         }
     }
@@ -180,14 +177,11 @@ struct TrashThumbView: View {
             let options = PHImageRequestOptions()
             options.deliveryMode = .opportunistic
             options.resizeMode = .fast
-            _ = await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                PHImageManager.default().requestImage(
-                    for: asset, targetSize: CGSize(width: 112, height: 112),
-                    contentMode: .aspectFill, options: options
-                ) { img, _ in
-                    if let img { image = img }
-                    cont.resume()
-                }
+            PHImageManager.default().requestImage(
+                for: asset, targetSize: CGSize(width: 112, height: 112),
+                contentMode: .aspectFill, options: options
+            ) { img, _ in
+                if let img { image = img }
             }
         }
     }

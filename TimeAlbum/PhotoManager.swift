@@ -23,6 +23,17 @@ struct PhotoDayGroup: Identifiable {
     }
 }
 
+/// PHAsset 不是 Identifiable，fullScreenCover(item:) / sheet(item:) 需要一个可识别的包装。
+/// 用包装而不是给系统类型加 extension，避免 Swift 6 的 retroactive conformance 警告。
+struct IdentifiableAsset: Identifiable {
+    let id: String
+    let asset: PHAsset
+    init(_ asset: PHAsset) {
+        self.id = asset.localIdentifier
+        self.asset = asset
+    }
+}
+
 /// 回收站里的照片（记录删除时间）
 struct TrashedPhoto: Identifiable {
     let id: String
@@ -88,9 +99,8 @@ final class PhotoManager: ObservableObject {
         }
 
         for collection in collections {
-            // 跳过「最近删除」智能相簿（避免与 App 回收站重复）
-            if collection.assetCollectionSubtype == .smartAlbumRecentlyDeleted { continue }
-
+            // PhotoKit 没有「最近删除」这个 assetCollectionSubtype（那不是可 fetch 的智能相簿），
+            // 本 App 的回收站用本地 ID 记录（见 trashRecord），与系统相簿互不干扰，无需额外过滤。
             let assets = PHAsset.fetchAssets(in: collection, options: nil)
             let total = assets.count
             if total == 0 { continue }
@@ -170,35 +180,31 @@ final class PhotoManager: ObservableObject {
         trashedPhotos = arr.sorted { $0.deletedAt > $1.deletedAt }
     }
 
-    /// 移到回收站：系统删到「最近删除」，本地记录以便 App 内管理
+    /// 移到回收站：App 内逻辑删除（本地记录 ID + 从时间线排除），不动系统照片库。
+    /// PhotoKit 没有把照片从系统「最近删除」恢复的公开 API，只有逻辑删除才能让「恢复」真正可用。
+    /// 真正删除系统照片只发生在「彻底删除 / 清空回收站」。
     func moveToTrash(_ assets: [PHAsset]) async -> Bool {
-        let ok = await performChanges { PHAssetChangeRequest.deleteAssets(assets as NSArray) }
-        if ok {
-            var rec = trashRecord()
-            let now = Date().timeIntervalSince1970
-            assets.forEach { rec[$0.localIdentifier] = now }
-            saveTrash(rec)
-            await loadPhotos()
-            await loadTrash()
-        }
-        return ok
+        guard !assets.isEmpty else { return false }
+        var rec = trashRecord()
+        let now = Date().timeIntervalSince1970
+        assets.forEach { rec[$0.localIdentifier] = now }
+        saveTrash(rec)
+        await loadPhotos()
+        await loadTrash()
+        return true
     }
 
-    /// 从回收站恢复
+    /// 从回收站恢复：移除本地删除标记，照片重新出现在时间线
     func restoreFromTrash(_ item: TrashedPhoto) async -> Bool {
-        let asset = item.asset
-        let ok = await performChanges { PHAssetChangeRequest.undeleteAssets([asset]) }
-        if ok {
-            var rec = trashRecord()
-            rec.removeValue(forKey: item.id)
-            saveTrash(rec)
-            await loadPhotos()
-            await loadTrash()
-        }
-        return ok
+        var rec = trashRecord()
+        rec.removeValue(forKey: item.id)
+        saveTrash(rec)
+        await loadPhotos()
+        await loadTrash()
+        return true
     }
 
-    /// 彻底删除（照片已在系统「最近删除」，再次删除即永久删除）
+    /// 彻底删除：真正调用系统删除（照片进入系统「最近删除」，第三方无法永久抹除）
     func deletePermanently(_ item: TrashedPhoto) async -> Bool {
         let asset = item.asset
         let ok = await performChanges { PHAssetChangeRequest.deleteAssets([asset] as NSArray) }

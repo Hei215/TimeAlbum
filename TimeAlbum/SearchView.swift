@@ -8,7 +8,7 @@ struct SearchView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var allAssets: [PHAsset] = []
-    @State private var previewAsset: PHAsset?
+    @State private var previewAsset: IdentifiableAsset?
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 4)
     private let hotWords = ["猫", "海", "食物", "日落", "咖啡", "汽车", "花", "生日"]
@@ -55,8 +55,8 @@ struct SearchView: View {
         .onChange(of: query) { _, new in
             Task { await search.search(query: new, in: allAssets) }
         }
-        .fullScreenCover(item: $previewAsset) { asset in
-            SimplePhotoViewer(asset: asset, onClose: { previewAsset = nil })
+        .fullScreenCover(item: $previewAsset) { wrapper in
+            SimplePhotoViewer(asset: wrapper.asset, onClose: { previewAsset = nil })
         }
     }
 
@@ -105,7 +105,7 @@ struct SearchView: View {
                     .padding(.horizontal, 4)
                 LazyVGrid(columns: columns, spacing: 2) {
                     ForEach(search.results, id: \.asset.localIdentifier) { item in
-                        Button { previewAsset = item.asset } label: {
+                        Button { previewAsset = IdentifiableAsset(item.asset) } label: {
                             ZStack(alignment: .topLeading) {
                                 PhotoThumbnailView(asset: item.asset)
                                     .aspectRatio(1, contentMode: .fill)
@@ -162,12 +162,9 @@ struct SimplePhotoViewer: View {
             let opts = PHImageRequestOptions()
             opts.deliveryMode = .highQualityFormat
             opts.isNetworkAccessAllowed = true
-            _ = await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                PHImageManager.default().requestImage(for: asset, targetSize: PHImageManagerMaximumSize,
-                    contentMode: .aspectFit, options: opts) { img, _ in
-                    if let img { image = img }
-                    cont.resume()
-                }
+            PHImageManager.default().requestImage(for: asset, targetSize: PHImageManagerMaximumSize,
+                contentMode: .aspectFit, options: opts) { img, _ in
+                if let img { image = img }
             }
         }
     }

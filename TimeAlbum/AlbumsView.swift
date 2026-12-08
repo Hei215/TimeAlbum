@@ -84,14 +84,11 @@ struct AlbumCoverView: View {
             let options = PHImageRequestOptions()
             options.deliveryMode = .opportunistic
             options.resizeMode = .fast
-            _ = await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                PHImageManager.default().requestImage(
-                    for: asset, targetSize: CGSize(width: 300, height: 300),
-                    contentMode: .aspectFill, options: options
-                ) { img, _ in
-                    if let img { image = img }
-                    cont.resume()
-                }
+            PHImageManager.default().requestImage(
+                for: asset, targetSize: CGSize(width: 300, height: 300),
+                contentMode: .aspectFill, options: options
+            ) { img, _ in
+                if let img { image = img }
             }
         }
     }
@@ -236,14 +233,11 @@ struct AlbumFullImageView: View {
             let options = PHImageRequestOptions()
             options.deliveryMode = .highQualityFormat
             options.isNetworkAccessAllowed = true
-            _ = await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                PHImageManager.default().requestImage(
-                    for: asset, targetSize: PHImageManagerMaximumSize,
-                    contentMode: .aspectFit, options: options
-                ) { img, _ in
-                    if let img { image = img }
-                    cont.resume()
-                }
+            PHImageManager.default().requestImage(
+                for: asset, targetSize: PHImageManagerMaximumSize,
+                contentMode: .aspectFit, options: options
+            ) { img, _ in
+                if let img { image = img }
             }
         }
     }

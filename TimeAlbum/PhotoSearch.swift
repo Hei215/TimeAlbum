@@ -74,7 +74,14 @@ final class PhotoSearch: ObservableObject {
         guard !q.isEmpty else { results = []; return }
         var found: [(PHAsset, PhotoTags, String)] = []
         for asset in assets {
-            let tags = cache[asset.localIdentifier] ?? await recognize(asset)
+            // `??` 是 autoclosure，右侧不能 await；先取缓存，未命中再异步识别
+            let tags: PhotoTags
+            if let cached = cache[asset.localIdentifier] {
+                tags = cached
+            } else {
+                tags = await recognize(asset)
+                cache[asset.localIdentifier] = tags
+            }
             let m = tags.matches(q)
             if m.hit { found.append((asset, tags, m.kind)) }
         }
@@ -95,7 +102,7 @@ final class PhotoSearch: ObservableObject {
         }
 
         // 取缩略图数据做识别（不必原图，省内存）
-        let image = await requestImage(asset, target: CGSize(width: 640, height: 640))
+        let image = requestImage(asset, target: CGSize(width: 640, height: 640))
         guard let cg = image?.cgImage else { return tags }
 
         // 顺序执行两个识别任务，避免并发修改状态
@@ -137,16 +144,20 @@ final class PhotoSearch: ObservableObject {
         return [p.locality, p.subLocality, p.name].compactMap { $0 }.joined(separator: " ")
     }
 
-    private nonisolated func requestImage(_ asset: PHAsset, target: CGSize) async -> UIImage? {
-        await withCheckedContinuation { cont in
-            let opts = PHImageRequestOptions()
-            opts.deliveryMode = .opportunistic
-            opts.resizeMode = .fast
-            opts.isNetworkAccessAllowed = true
-            PHImageManager.default().requestImage(for: asset, targetSize: target,
-                contentMode: .aspectFill, options: opts) { img, _ in
-                cont.resume(returning: img)
-            }
+    /// 同步取一张缩略图用于识别：isSynchronous = true 保证 requestImage 只回调一次，
+    /// 不会像 .opportunistic 那样多次回调导致 continuation 重复 resume 崩溃
+    private nonisolated func requestImage(_ asset: PHAsset, target: CGSize) -> UIImage? {
+        let opts = PHImageRequestOptions()
+        opts.deliveryMode = .highQualityFormat
+        opts.resizeMode = .fast
+        // 同步请求下不等待 iCloud 下载，否则会长时间阻塞；未下载的照片本轮跳过识别
+        opts.isNetworkAccessAllowed = false
+        opts.isSynchronous = true
+        var result: UIImage?
+        PHImageManager.default().requestImage(for: asset, targetSize: target,
+            contentMode: .aspectFill, options: opts) { img, _ in
+            if result == nil { result = img }
         }
+        return result
     }
 }
