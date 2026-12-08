@@ -1,0 +1,33 @@
+workflows:
+  ios-unsigned:
+    name: Build Unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Show Xcode version
+        script: xcodebuild -version
+      - name: Archive (unsigned)
+        script: |
+          xcodebuild \
+            -project TimeAlbum.xcodeproj \
+            -scheme TimeAlbum \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$CM_BUILD_DIR/build/TimeAlbum.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            archive
+      - name: Export unsigned IPA
+        script: |
+          mkdir -p "$CM_BUILD_DIR/export/Payload"
+          cp -R "$CM_BUILD_DIR/build/TimeAlbum.xcarchive/Products/Applications/TimeAlbum.app" "$CM_BUILD_DIR/export/Payload/"
+          cd "$CM_BUILD_DIR/export"
+          zip -qry TimeAlbum.ipa Payload
+          ls -lh TimeAlbum.ipa
+    artifacts:
+      - export/TimeAlbum.ipa
