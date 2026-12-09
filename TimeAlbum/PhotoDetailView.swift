@@ -973,7 +973,7 @@ enum LargeImageCache {
 }
 
 /// 分页中的一页：照片走原来的缩放 / 实况文本视图，视频走系统播放器。
-@ViewBuilder
+/// @ViewBuilder 只能标注函数/计算属性，不能标注 struct；body 本身自带 ViewBuilder。
 struct PhotoPageView: View {
     let asset: PHAsset
 
