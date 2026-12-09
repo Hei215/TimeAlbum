@@ -45,7 +45,6 @@ struct SearchView: View {
         }
         .task {
             // 汇总所有未删除照片
-            let excluded = Set(photoManager.groups.flatMap { $0.assets }.map { $0.localIdentifier })
             var arr: [PHAsset] = []
             for g in photoManager.groups { arr.append(contentsOf: g.assets) }
             allAssets = arr
