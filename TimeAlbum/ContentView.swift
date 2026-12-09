@@ -51,6 +51,7 @@ struct ContentView: View {
         var id: String { rawValue }
     }
     @State private var groupMode: GroupMode = .day
+    @State private var groupedPhotos: [PhotoDayGroup] = []
 
     /// 顶部日期滚动偏移：用来控制「渐变模糊」遮罩的浓淡
     @State private var scrollOffset: CGFloat = 0
@@ -177,6 +178,9 @@ struct ContentView: View {
             .tag(2)
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .onAppear { rebuildDisplayGroups() }
+        .onChange(of: groupMode) { _, _ in rebuildDisplayGroups() }
+        .onChange(of: photoManager.groupsVersion) { _, _ in rebuildDisplayGroups() }
         .overlay(alignment: .bottom) {
             if selectMode && selectedTab == 0 {
                 multiSelectBar
@@ -200,14 +204,18 @@ struct ContentView: View {
 
     /// 按分类栏的粒度把「按天分组」重新聚合：
     /// 日 = 原样；月 / 年 = 合并成一个月 / 一年；全部 = 合成一组
-    private var displayGroups: [PhotoDayGroup] {
+    private func rebuildDisplayGroups() {
         let days = photoManager.groups
-        guard groupMode != .day, !days.isEmpty else { return days }
+        guard groupMode != .day, !days.isEmpty else {
+            groupedPhotos = days
+            return
+        }
 
         if groupMode == .all {
             let allAssets = days.flatMap { $0.assets }
-            guard !allAssets.isEmpty else { return [] }
-            return [PhotoDayGroup(id: "all", date: days[0].date, assets: allAssets)]
+            guard !allAssets.isEmpty else { groupedPhotos = []; return }
+            groupedPhotos = [PhotoDayGroup(id: "all", date: days[0].date, assets: allAssets)]
+            return
         }
 
         var buckets: [String: [PHAsset]] = [:]
@@ -221,7 +229,7 @@ struct ContentView: View {
             buckets[key, default: []].append(contentsOf: group.assets)
             if dates[key] == nil { dates[key] = group.date }
         }
-        return buckets.keys
+        groupedPhotos = buckets.keys
             .sorted { (dates[$0] ?? .distantPast) > (dates[$1] ?? .distantPast) }
             .map { PhotoDayGroup(id: $0, date: dates[$0] ?? Date(), assets: buckets[$0] ?? []) }
     }
@@ -314,7 +322,7 @@ struct ContentView: View {
                                 .padding(.horizontal, 12)
                                 .padding(.bottom, 2)
 
-                            ForEach(displayGroups) { group in
+                            ForEach(groupedPhotos) { group in
                                 daySection(group, totalWidth: usableWidth)
                             }
                         }
