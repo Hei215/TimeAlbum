@@ -22,8 +22,8 @@ struct PhotoDetailView: View {
     @State private var errorMessage: String?
     @State private var toastText: String?
     @State private var showEditor = false
-    /// 信息面板（对应系统照片底部的 ⓘ）
-    @State private var showInfo = false
+    /// 信息面板请求由根视图呈现，避免继承大图的缩放转场。
+    @Binding var infoRequest: PhotoInfoRequest
     /// 反地理编码得到的地名（对应截图里顶部胶囊的第一行）
     @State private var placeName: String = "未记录位置"
 
@@ -36,13 +36,15 @@ struct PhotoDetailView: View {
     init(assets: [PHAsset], startIndex: Int,
          transitionID: String, namespace: Namespace.ID,
          onPhotosChanged: @escaping () -> Void,
-         onMoveToTrash: @escaping ([PHAsset]) async -> Bool) {
+         onMoveToTrash: @escaping ([PHAsset]) async -> Bool,
+         infoRequest: Binding<PhotoInfoRequest?>) {
         _assets = State(initialValue: assets)
         _currentIndex = State(initialValue: startIndex)
         _zoomSourceID = State(initialValue: transitionID)
         self.namespace = namespace
         self.onPhotosChanged = onPhotosChanged
         self.onMoveToTrash = onMoveToTrash
+        _infoRequest = infoRequest
     }
 
     var body: some View {
@@ -121,7 +123,11 @@ struct PhotoDetailView: View {
                             pillButton(system: isFavorite ? "heart.fill" : "heart",
                                        tint: isFavorite ? .orange : .primary) { toggleFavorite() }
                             // ⓘ 是「信息」入口（和系统照片一致），不再拿去触发识别文字
-                            pillButton(system: "info.circle") { showInfo = true }
+                            pillButton(system: "info.circle") {
+                                if let asset = currentAsset {
+                                    infoRequest = PhotoInfoRequest(asset: asset, placeName: placeName)
+                                }
+                            }
                             pillButton(system: "slider.horizontal.3") { showEditor = true }
                         }
                         .padding(.horizontal, 6)
@@ -170,15 +176,6 @@ struct PhotoDetailView: View {
                 PhotoEditorView(asset: asset) { edited in
                     saveImageToPhotos(edited)
                 }
-            }
-        }
-        // 信息面板：从底部上滑盖住半屏，跟系统照片的 ⓘ 一致
-        .sheet(isPresented: $showInfo) {
-            if let asset = currentAsset {
-                PhotoInfoSheet(asset: asset, placeName: placeName)
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.hidden)
-                    .presentationCornerRadius(20)
             }
         }
         .confirmationDialog("移到最近删除？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
@@ -401,7 +398,18 @@ struct ShareSheet: UIViewControllerRepresentable {
 /// 第三方 App 只有提供 metadata 才能得到同样的头部（否则是一行文件名 + 通用图标）。
 final class PhotoShareItem: NSObject, UIActivityItemSource {
     private let url: URL
-    init(url: URL) { self.url = url }
+    private let preview: UIImage
+
+    init(url: URL) {
+        self.url = url
+        // LinkMetadata 的 imageProvider 必须是能提供图片的 provider，
+        // 不能直接塞文件 URL（部分系统会因此显示空白头部）。
+        if let image = UIImage(contentsOfFile: url.path) {
+            preview = image
+        } else {
+            preview = UIImage(systemName: "photo")!
+        }
+    }
 
     func activityViewControllerPlaceholderItem(_ activityViewController: UIActivityViewController) -> Any {
         url
@@ -416,8 +424,8 @@ final class PhotoShareItem: NSObject, UIActivityItemSource {
         let meta = LPLinkMetadata()
         meta.title = "1 张照片"
         meta.originalURL = url
-        // 用文件本身做预览图，不再额外请求一次图片
-        meta.imageProvider = NSItemProvider(contentsOf: url)
+        // 明确提供 UIImage 预览；分享条目本身仍是原文件 URL。
+        meta.imageProvider = NSItemProvider(object: preview)
         return meta
     }
 }
