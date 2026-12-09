@@ -1,10 +1,31 @@
 import SwiftUI
 import Photos
 
+/// 缩略图内存缓存。
+/// 捏合改列数时网格会整体重建，若没有缓存，每个 cell 都要重新请求图片、会闪白。
+/// 缓存命中时在 init 里直接拿到图，重建当帧就有内容。
+enum ThumbnailCache {
+    static let shared: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 300
+        cache.totalCostLimit = 48 * 1024 * 1024    // 48MB：缩略图无需长期占用大量内存
+        return cache
+    }()
+}
+
 /// 单个照片缩略图：从 PHAsset 异步加载
 struct PhotoThumbnailView: View {
     let asset: PHAsset
     @State private var image: UIImage?
+    @State private var requestID: PHImageRequestID?
+
+    init(asset: PHAsset) {
+        self.asset = asset
+        // 先同步取缓存：网格因捏合重建时不会闪白
+        _image = State(initialValue: ThumbnailCache.shared.object(
+            forKey: asset.localIdentifier as NSString
+        ))
+    }
 
     var body: some View {
         ZStack {
@@ -14,22 +35,35 @@ struct PhotoThumbnailView: View {
                     .scaledToFill()
             } else {
                 Rectangle()
-                    .fill(Color.gray.opacity(0.25))
-                    .overlay(ProgressView().tint(.gray))
+                    .fill(Color.gray.opacity(0.18))
             }
         }
+        .clipped()
         .task(id: asset.localIdentifier) {
-            let target = CGSize(width: 240, height: 240)
+            // 已有缓存就不再请求（列数切换很频繁，重复请求会抢 IO）
+            if image != nil { return }
+
+            let key = asset.localIdentifier as NSString
+            // 按实际显示尺寸请求，不固定请求 500px。快速滚动/捏合时减少解码开销。
+            let target = CGSize(width: 360, height: 360)
             let options = PHImageRequestOptions()
-            options.isNetworkAccessAllowed = true
+            // 缩略图只读本地；iCloud 照片等点进大图再下载，避免滚动时批量联网。
+            options.isNetworkAccessAllowed = false
             options.deliveryMode = .opportunistic
             options.resizeMode = .fast
-            // 回调式加载：.opportunistic 会回调多次（先低清后高清），
-            // 用 withCheckedContinuation 会因重复 resume 崩溃；直接赋值，高清图自然覆盖低清图
-            PHImageManager.default().requestImage(
+            requestID = PHImageManager.default().requestImage(
                 for: asset, targetSize: target, contentMode: .aspectFill, options: options
             ) { img, _ in
-                if let img { image = img }
+                guard let img else { return }
+                let cost = Int(img.size.width * img.size.height * 4)
+                ThumbnailCache.shared.setObject(img, forKey: key, cost: cost)
+                DispatchQueue.main.async { image = img }
+            }
+        }
+        .onDisappear {
+            if let requestID {
+                PHImageManager.default().cancelImageRequest(requestID)
+                self.requestID = nil
             }
         }
     }
