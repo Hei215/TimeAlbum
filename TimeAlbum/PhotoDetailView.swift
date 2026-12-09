@@ -23,7 +23,7 @@ struct PhotoDetailView: View {
     @State private var toastText: String?
     @State private var showEditor = false
     /// 信息面板请求由根视图呈现，避免继承大图的缩放转场。
-    @Binding var infoRequest: PhotoInfoRequest?
+    @Binding var infoRequest: Optional<PhotoInfoRequest>
     /// 反地理编码得到的地名（对应截图里顶部胶囊的第一行）
     @State private var placeName: String = "未记录位置"
 
