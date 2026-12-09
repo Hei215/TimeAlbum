@@ -153,6 +153,25 @@ struct ContentView: View {
         }
     }
 
+    /// 大图页的数据源：优先用缓存的扁平列表；后台刷新时缓存可能刚好为空，
+    /// 再兜底 fetch 一次，避免 push 出「没有照片了」的空页。
+    private func resolvedDetailAssets() -> [PHAsset] {
+        let cached = photoManager.allAssets
+        if !cached.isEmpty { return cached }
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        options.predicate = NSPredicate(
+            format: "(mediaType == %d OR mediaType == %d)",
+            PHAssetMediaType.image.rawValue,
+            PHAssetMediaType.video.rawValue
+        )
+        let fetched = PHAsset.fetchAssets(with: options)
+        var arr: [PHAsset] = []
+        fetched.enumerateObjects { item, _, _ in arr.append(item) }
+        let excluded = Set(photoManager.trashedPhotos.map { $0.id })
+        return arr.filter { !excluded.contains($0.localIdentifier) }
+    }
+
     // MARK: - 系统原生 TabView
     //
     // 之前是自绘的 HStack + Capsule + glassEffect —— 虽然调的是系统玻璃材质 API，
@@ -165,25 +184,10 @@ struct ContentView: View {
                 albumPage
                     .navigationDestination(for: PhotoRoute.self) { route in
                         // 直接取缓存的扁平列表（O(1)），不再现场遍历分组。
-                        // 后台刷新时缓存可能刚好为空，再兜底 fetch 一次，
-                        // 避免 push 出「没有照片了」的空页。
-                        var assets = photoManager.allAssets
-                        if assets.isEmpty {
-                            let options = PHFetchOptions()
-                            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-                            options.predicate = NSPredicate(
-                                format: "(mediaType == %d OR mediaType == %d)",
-                                PHAssetMediaType.image.rawValue,
-                                PHAssetMediaType.video.rawValue
-                            )
-                            let fetched = PHAsset.fetchAssets(with: options)
-                            var arr: [PHAsset] = []
-                            fetched.enumerateObjects { item, _, _ in arr.append(item) }
-                            let excluded = Set(photoManager.trashedPhotos.map { $0.id })
-                            assets = arr.filter { !excluded.contains($0.localIdentifier) }
-                        }
+                        // 兜底 fetch 移到了 resolvedDetailAssets()：ViewBuilder 闭包里
+                        // 不允许 var / 赋值等命令式语句（编译错误 type '()' cannot conform to 'View'）。
                         PhotoDetailView(
-                            assets: assets, startIndex: route.index,
+                            assets: resolvedDetailAssets(), startIndex: route.index,
                             transitionID: route.sourceID, namespace: photoNamespace,
                             onPhotosChanged: { Task { await photoManager.loadPhotos() } },
                             onMoveToTrash: { assets in await photoManager.moveToTrash(assets) },
@@ -704,14 +708,14 @@ struct ContentView: View {
             }
             // 转场源也声明成圆角，放大那一瞬间不会先出现一个方角再变圆
             .matchedTransitionSource(id: asset.localIdentifier, in: photoNamespace) { source in
-                _ = source.clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                source.clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
             }
         }
     }
 
     private func thumbnailFace(asset: PHAsset, size: CGFloat) -> some View {
         let isSelected = selectedIDs.contains(asset.localIdentifier)
-        let isLive = asset.mediaSubtypes.contains(.photoLivePhoto)
+        let isLive = asset.mediaSubtypes.contains(.photoLive)
         let isFavorite = favoriteIDs.contains(asset.localIdentifier)
         let isVideo = asset.mediaType == .video
 
