@@ -80,17 +80,11 @@ struct PhotoDetailView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
 
-                    // 大图（翻页 + 缩放 + 系统实况文本）
-                    TabView(selection: $currentIndex) {
-                        ForEach(Array(assets.enumerated()), id: \.offset) { index, asset in
-                            ZoomablePhotoView(asset: asset)
-                                .tag(index)
-                        }
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
-                    .frame(maxHeight: .infinity)
+                    // 原生分页滚动：手指按下即跟手，到当天最后一张可继续翻到下一天。
+                    PhotoPagerView(assets: assets, currentIndex: $currentIndex)
+                        .frame(maxHeight: .infinity)
                     // 在图片上向上滑 → 打开系统分享面板。
-                    // 用 simultaneousGesture 才不会和 TabView 的左右翻页抢手势
+                    // 用 simultaneousGesture 才不会和翻页手势抢
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 30)
                             .onEnded { value in
@@ -105,7 +99,7 @@ struct PhotoDetailView: View {
                     GeometryReader { geo in
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 5) {
-                                ForEach(Array(assets.enumerated()), id: \.offset) { index, asset in
+                                ForEach(Array(assets.enumerated()), id: \.element.localIdentifier) { index, asset in
                                     FilmThumb(asset: asset, isCurrent: index == currentIndex)
                                         .onTapGesture { withAnimation { currentIndex = index } }
                                 }
@@ -205,7 +199,10 @@ struct PhotoDetailView: View {
     }
 
     private var locationTitle: String {
-        placeName
+        if currentAsset?.mediaSubtypes.contains(.photoScreenshot) == true {
+            return "截图"
+        }
+        return placeName
     }
 
     /// 第二行：与系统照片一致，显示「星期二 11:58」（时间跟随系统的 12/24 小时制）
@@ -222,7 +219,12 @@ struct PhotoDetailView: View {
 
     /// 用坐标反查地名，失败则回退为「未记录位置」
     private func updatePlaceName() {
-        guard let loc = currentAsset?.location else {
+        guard let asset = currentAsset else { return }
+        if asset.mediaSubtypes.contains(.photoScreenshot) {
+            placeName = "截图"
+            return
+        }
+        guard let loc = asset.location else {
             placeName = "未记录位置"
             return
         }
@@ -786,6 +788,97 @@ struct FilmThumb: View {
                 guard let img else { return }
                 DispatchQueue.main.async { image = img }
             }
+        }
+    }
+}
+
+/// 原生 UIPageViewController 分页器。
+/// SwiftUI TabView 与 VisionKit 的手势竞争会导致滑动不跟手；原生分页由 UIScrollView 驱动，
+/// 手指位置与页面位移一一对应，也能自然连续翻越日期分组。
+struct PhotoPagerView: UIViewControllerRepresentable {
+    let assets: [PHAsset]
+    @Binding var currentIndex: Int
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIViewController(context: Context) -> UIPageViewController {
+        let page = UIPageViewController(
+            transitionStyle: .scroll,
+            navigationOrientation: .horizontal,
+            options: nil
+        )
+        page.dataSource = context.coordinator
+        page.delegate = context.coordinator
+        let index = max(0, min(currentIndex, assets.count - 1))
+        context.coordinator.displayedIndex = index
+        if let controller = context.coordinator.controller(at: index, parent: self) {
+            page.setViewControllers([controller], direction: .forward, animated: false)
+        }
+        return page
+    }
+
+    func updateUIViewController(_ page: UIPageViewController, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        let ids = assets.map { $0.localIdentifier }
+        if coordinator.assetIDs != ids {
+            coordinator.assetIDs = ids
+            coordinator.controllers.removeAll()
+            let index = max(0, min(currentIndex, assets.count - 1))
+            coordinator.displayedIndex = index
+            if let controller = coordinator.controller(at: index, parent: self) {
+                page.setViewControllers([controller], direction: .forward, animated: false)
+            }
+            return
+        }
+        guard currentIndex != coordinator.displayedIndex,
+              let controller = coordinator.controller(at: currentIndex, parent: self) else { return }
+        let direction: UIPageViewController.NavigationDirection =
+            currentIndex >= coordinator.displayedIndex ? .forward : .reverse
+        page.setViewControllers([controller], direction: direction, animated: true)
+    }
+
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+        var parent: PhotoPagerView
+        var assetIDs: [String] = []
+        var controllers: [Int: UIViewController] = [:]
+        var displayedIndex = 0
+
+        init(parent: PhotoPagerView) {
+            self.parent = parent
+            super.init()
+            assetIDs = parent.assets.map { $0.localIdentifier }
+        }
+
+        func controller(at index: Int, parent: PhotoPagerView) -> UIViewController? {
+            guard parent.assets.indices.contains(index) else { return nil }
+            if let cached = controllers[index] { return cached }
+            let hosting = UIHostingController(
+                rootView: ZoomablePhotoView(asset: parent.assets[index])
+            )
+            hosting.view.backgroundColor = .white
+            hosting.view.tag = index
+            controllers[index] = hosting
+            return hosting
+        }
+
+        func pageViewController(_ pageViewController: UIPageViewController,
+                                viewControllerBefore viewController: UIViewController) -> UIViewController? {
+            controller(at: viewController.view.tag - 1, parent: parent)
+        }
+
+        func pageViewController(_ pageViewController: UIPageViewController,
+                                viewControllerAfter viewController: UIViewController) -> UIViewController? {
+            controller(at: viewController.view.tag + 1, parent: parent)
+        }
+
+        func pageViewController(_ pageViewController: UIPageViewController,
+                                didFinishAnimating finished: Bool,
+                                previousViewControllers: [UIViewController],
+                                transitionCompleted completed: Bool) {
+            guard completed, let current = pageViewController.viewControllers?.first else { return }
+            displayedIndex = current.view.tag
+            parent.currentIndex = displayedIndex
         }
     }
 }
