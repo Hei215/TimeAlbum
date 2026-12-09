@@ -8,19 +8,22 @@ struct PhotoDayGroup: Identifiable {
     let date: Date
     let assets: [PHAsset]
 
-    var title: String {
+    private static let titleFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")
         f.dateFormat = "yyyy年M月d日"
-        return f.string(from: date)
-    }
+        return f
+    }()
 
-    var weekday: String {
+    private static let weekdayFormatter: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "zh_CN")
         f.dateFormat = "EEE"
-        return f.string(from: date)
-    }
+        return f
+    }()
+
+    var title: String { Self.titleFormatter.string(from: date) }
+    var weekday: String { Self.weekdayFormatter.string(from: date) }
 }
 
 /// PHAsset 不是 Identifiable，fullScreenCover(item:) / sheet(item:) 需要一个可识别的包装。
@@ -53,6 +56,8 @@ struct AlbumModel: Identifiable {
 @MainActor
 final class PhotoManager: ObservableObject {
     @Published var groups: [PhotoDayGroup] = []
+    /// 每次时间线数据真正刷新时递增，供界面重建聚合缓存（不能只比较数量）。
+    @Published var groupsVersion = 0
     @Published var trashedPhotos: [TrashedPhoto] = []
     @Published var albums: [AlbumModel] = []
     @Published var authorizationStatus: PHAuthorizationStatus = .notDetermined
@@ -163,6 +168,7 @@ final class PhotoManager: ObservableObject {
         groups = sortedKeys.map {
             PhotoDayGroup(id: $0, date: dateMap[$0]!, assets: buckets[$0]!)
         }
+        groupsVersion += 1
     }
 
     func loadTrash() async {
