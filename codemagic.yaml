@@ -13,7 +13,7 @@ workflows:
         script: |
           ICON="TimeAlbum/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png"
           if [ ! -f "$ICON" ]; then
-            curl -fsSL -o "$ICON" "https://aka.doubaocdn.com/s/ONFek9OwQM" || echo "icon download failed, continuing"
+            curl -fsSL -o "$ICON" "https://aka.doubaocdn.com/s/5jf7CuS7HD" || echo "icon download failed, continuing"
           fi
           ls -l "$ICON" || true
           file "$ICON" || true

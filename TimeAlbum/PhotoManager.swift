@@ -56,6 +56,11 @@ struct AlbumModel: Identifiable {
 @MainActor
 final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     @Published var groups: [PhotoDayGroup] = []
+    /// 时间线的扁平全量列表（已按创建时间倒序、已排除回收站）。
+    /// 点开大图时要拿「第几张 / 总共有哪些」，以前每次点击都现场 flatMap 所有分组、
+    /// 再拼一个几千上万的 ID 数组塞进路由值里，点击那一下就会卡一帧。
+    /// 这里随 loadPhotos 一起缓存，点击时直接取用。
+    @Published private(set) var allAssets: [PHAsset] = []
     /// 每次时间线数据真正刷新时递增，供界面重建聚合缓存（不能只比较数量）。
     @Published var groupsVersion = 0
     @Published var trashedPhotos: [TrashedPhoto] = []
@@ -167,8 +172,11 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         options.predicate = NSPredicate(
-            format: "mediaType == %d",
-            PHAssetMediaType.image.rawValue
+            // 时间线同时读取照片和视频，视频才能在缩略图上显示时长角标，
+            // 点进去也能用系统播放器播放。
+            format: "(mediaType == %d OR mediaType == %d)",
+            PHAssetMediaType.image.rawValue,
+            PHAssetMediaType.video.rawValue
         )
 
         let result = PHAsset.fetchAssets(with: options)
@@ -188,9 +196,25 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
 
         let sortedKeys = buckets.keys.sorted { dateMap[$0]! > dateMap[$1]! }
-        groups = sortedKeys.map {
+        let newGroups = sortedKeys.map {
             PhotoDayGroup(id: $0, date: dateMap[$0]!, assets: buckets[$0]!)
         }
+
+        // 只有内容真的变化才更新并递增版本。
+        // 照片库变化回调、前后台切换都会触发这里，若无条件递增，
+        // 网格会整体重建（.id 里含 groupsVersion），
+        // 恰好落在重建瞬间的点击就会被吞掉，表现为「点图片没反应」。
+        let changed = newGroups.count != groups.count
+            || zip(newGroups, groups).contains { pair in
+                let lhs = pair.0
+                let rhs = pair.1
+                return lhs.id != rhs.id
+                    || lhs.assets.map(\.localIdentifier) != rhs.assets.map(\.localIdentifier)
+            }
+        guard changed else { return }
+
+        allAssets = assets
+        groups = newGroups
         groupsVersion += 1
     }
 
