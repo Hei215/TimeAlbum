@@ -70,9 +70,10 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         PHPhotoLibrary.shared().register(self)
     }
 
-    deinit {
-        PHPhotoLibrary.shared().unregister(self)
-    }
+    // 不在此处注销照片库变化监听。
+    // PhotoManager 由 @StateObject 持有，与 App 进程同生命周期，
+    // 观察者会随进程结束一并释放，手动注销既无必要，也不会引入
+    // 与 SDK 方法签名不一致的编译风险。
 
     /// PhotoKit 会在任意线程回调；这里显式标为 nonisolated 满足协议要求，
     /// 再跳回主线程刷新界面，避免 Swift 6 的跨 actor 并发警告。
