@@ -74,7 +74,9 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         PHPhotoLibrary.shared().unregister(self)
     }
 
-    func photoLibraryDidChange(_ changeInstance: PHChange) {
+    /// PhotoKit 会在任意线程回调；这里显式标为 nonisolated 满足协议要求，
+    /// 再跳回主线程刷新界面，避免 Swift 6 的跨 actor 并发警告。
+    nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
         // 外部新增/删除照片后自动刷新，不必手动点右上角刷新。
         Task { @MainActor [weak self] in
             guard let self else { return }
