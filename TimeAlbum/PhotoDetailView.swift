@@ -5,6 +5,8 @@ import VisionKit
 import ImageIO
 import CoreLocation
 import LinkPresentation
+import AVKit
+import AVFoundation
 
 /// 大图查看器（iOS 27 液态玻璃简约风）
 /// 顶部：圆形返回 + 胶囊地点/日期 + 圆形更多
@@ -23,7 +25,7 @@ struct PhotoDetailView: View {
     @State private var toastText: String?
     @State private var showEditor = false
     /// 信息面板请求由根视图呈现，避免继承大图的缩放转场。
-    @Binding var infoRequest: Swift.Optional<PhotoInfoRequest>
+    @Binding var infoRequest: PhotoInfoRequest?
     /// 反地理编码得到的地名（对应截图里顶部胶囊的第一行）
     @State private var placeName: String = "未记录位置"
 
@@ -49,7 +51,8 @@ struct PhotoDetailView: View {
 
     var body: some View {
         ZStack {
-            Color.white.ignoresSafeArea()
+            // 跟随系统深浅色：之前写死白色，暗色模式下转场会闪一下大白屏
+            Color(uiColor: .systemBackground).ignoresSafeArea()
 
             if assets.isEmpty {
                 VStack(spacing: 16) {
@@ -83,30 +86,52 @@ struct PhotoDetailView: View {
                     // 原生分页滚动：手指按下即跟手，到当天最后一张可继续翻到下一天。
                     PhotoPagerView(assets: assets, currentIndex: $currentIndex)
                         .frame(maxHeight: .infinity)
-                    // 在图片上向上滑 → 打开系统分享面板。
-                    // 用 simultaneousGesture 才不会和翻页手势抢
+                    // 上滑分享 / 下滑关闭：和系统照片一致。
+                    // 只有竖直位移明显大于水平位移才触发，不会和左右翻页抢手势。
                     .simultaneousGesture(
-                        DragGesture(minimumDistance: 30)
+                        DragGesture(minimumDistance: 50)
                             .onEnded { value in
                                 let dy = value.translation.height
                                 let dx = value.translation.width
-                                guard dy < -80, abs(dy) > abs(dx) else { return }
-                                shareCurrent()
+                                guard abs(dy) > abs(dx) else { return }
+                                if dy > 100 {
+                                    dismiss()
+                                } else if dy < -80 {
+                                    shareCurrent()
+                                }
                             }
                     )
 
                     // 缩略图胶片条
+                    //
+                    // 这里以前用的是 HStack —— 非懒加载。相册里有 2 万张照片时，
+                    // 一进大图就会当场创建 2 万个 FilmThumb 视图、每个还各自发一次
+                    // 取图请求。这就是「点开大图要顿一下、转场发涩」的真正原因。
+                    // 换成 LazyHStack 后只创建可见的十来个，并自动滚到当前这张。
                     GeometryReader { geo in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 5) {
-                                ForEach(Array(assets.enumerated()), id: \.element.localIdentifier) { index, asset in
-                                    FilmThumb(asset: asset, isCurrent: index == currentIndex)
-                                        .onTapGesture { withAnimation { currentIndex = index } }
+                        ScrollViewReader { proxy in
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                LazyHStack(spacing: 5) {
+                                    ForEach(assets.indices, id: \.self) { index in
+                                        FilmThumb(asset: assets[index],
+                                                  isCurrent: index == currentIndex)
+                                            .onTapGesture { withAnimation { currentIndex = index } }
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                            }
+                            .frame(width: geo.size.width)
+                            // 等一帧布局完成再滚：LazyHStack 还没铺开时 scrollTo 会落空
+                            .task(id: assets.count) {
+                                try? await Task.sleep(nanoseconds: 60_000_000)
+                                proxy.scrollTo(currentIndex, anchor: .center)
+                            }
+                            .onChange(of: currentIndex) { _, newValue in
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    proxy.scrollTo(newValue, anchor: .center)
                                 }
                             }
-                            .padding(.horizontal, 16)
                         }
-                        .frame(width: geo.size.width)
                     }
                     .frame(height: 52)
 
@@ -122,7 +147,10 @@ struct PhotoDetailView: View {
                                     infoRequest = PhotoInfoRequest(asset: asset, placeName: placeName)
                                 }
                             }
-                            pillButton(system: "slider.horizontal.3") { showEditor = true }
+                            // 视频没有照片编辑入口，隐藏「调整」避免传出空白页
+                            if currentAsset?.mediaType != .video {
+                                pillButton(system: "slider.horizontal.3") { showEditor = true }
+                            }
                         }
                         .padding(.horizontal, 6)
                         .liquidGlass(Capsule(), interactive: true)
@@ -155,6 +183,15 @@ struct PhotoDetailView: View {
             guard newValue >= 0, newValue < assets.count else { return }
             zoomSourceID = assets[newValue].localIdentifier
             updatePlaceName()
+        }
+        // 等转场动画走完再预热左右两张：不跟当前这张抢解码，
+        // 但手指一划就能直接出图，不用再等 iCloud / 解码。
+        .task(id: currentIndex) {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            var neighbors: [PHAsset] = []
+            if currentIndex + 1 < assets.count { neighbors.append(assets[currentIndex + 1]) }
+            if currentIndex - 1 >= 0 { neighbors.append(assets[currentIndex - 1]) }
+            LargeImageCache.prefetch(neighbors)
         }
         // 页面自带顶部栏，隐藏系统导航栏避免双层
         .toolbar(.hidden, for: .navigationBar)
@@ -325,6 +362,7 @@ struct PhotoDetailView: View {
             favoriteIDs.insert(id); toast("已收藏")
         }
         FavoritesStore.save(favoriteIDs)
+        NotificationCenter.default.post(name: .favoritesChanged, object: nil)
     }
 
     private func deleteCurrent() {
@@ -854,9 +892,9 @@ struct PhotoPagerView: UIViewControllerRepresentable {
             guard parent.assets.indices.contains(index) else { return nil }
             if let cached = controllers[index] { return cached }
             let hosting = UIHostingController(
-                rootView: ZoomablePhotoView(asset: parent.assets[index])
+                rootView: PhotoPageView(asset: parent.assets[index])
             )
-            hosting.view.backgroundColor = .white
+            hosting.view.backgroundColor = .systemBackground
             hosting.view.tag = index
             controllers[index] = hosting
             return hosting
@@ -883,6 +921,112 @@ struct PhotoPagerView: UIViewControllerRepresentable {
     }
 }
 
+/// 大图内存缓存。
+///
+/// 转场第一帧和左右翻页都靠它：以前 push 之后才发 requestImage，
+/// 缩放动画里看到的是一块白底加一个转圈，动画结束图才「啪」地出现，
+/// 所以主观上就是「卡」。现在点开的瞬间先给缓存图（没有大图就给网格里
+/// 已经解码好的缩略图）兜底，动画全程都有画面，清晰图随后无感替换。
+enum LargeImageCache {
+    static let shared: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 4
+        cache.totalCostLimit = 96 * 1024 * 1024
+        return cache
+    }()
+
+    /// 首帧：优先清晰大图，其次缩略图（保证绝不白屏）
+    static func firstFrame(for asset: PHAsset) -> UIImage? {
+        let key = asset.localIdentifier as NSString
+        if let big = shared.object(forKey: key) { return big }
+        return ThumbnailCache.shared.object(forKey: key)
+    }
+
+    static func cached(_ id: String) -> UIImage? {
+        shared.object(forKey: id as NSString)
+    }
+
+    static func store(_ image: UIImage, for id: String) {
+        let cost = Int(image.size.width * image.size.height * 4)
+        shared.setObject(image, forKey: id as NSString, cost: cost)
+    }
+
+    /// 预热相邻照片。只读本地，不在后台偷偷下载 iCloud 原图跑流量。
+    static func prefetch(_ assets: [PHAsset]) {
+        for asset in assets {
+            let key = asset.localIdentifier as NSString
+            if shared.object(forKey: key) != nil { continue }
+            let options = PHImageRequestOptions()
+            options.isNetworkAccessAllowed = false
+            options.deliveryMode = .opportunistic
+            options.resizeMode = .fast
+            PHImageManager.default().requestImage(
+                for: asset, targetSize: CGSize(width: 2600, height: 2600),
+                contentMode: .aspectFit, options: options
+            ) { img, info in
+                guard let img else { return }
+                if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded { return }
+                store(img, for: asset.localIdentifier)
+            }
+        }
+    }
+}
+
+/// 分页中的一页：照片走原来的缩放 / 实况文本视图，视频走系统播放器。
+@ViewBuilder
+struct PhotoPageView: View {
+    let asset: PHAsset
+
+    var body: some View {
+        if asset.mediaType == .video {
+            VideoPlayerContainer(asset: asset)
+        } else {
+            ZoomablePhotoView(asset: asset)
+        }
+    }
+}
+
+/// 视频页：直接用系统 AVPlayerViewController，保留系统播放控件、投屏和音量手势。
+struct VideoPlayerContainer: UIViewControllerRepresentable {
+    let asset: PHAsset
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.videoGravity = .resizeAspect
+        controller.showsPlaybackControls = true
+        context.coordinator.load(asset, into: controller)
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController,
+                                          coordinator: Coordinator) {
+        coordinator.player?.pause()
+        coordinator.player = nil
+    }
+
+    final class Coordinator {
+        var player: AVPlayer?
+
+        func load(_ asset: PHAsset, into controller: AVPlayerViewController) {
+            let options = PHVideoRequestOptions()
+            options.isNetworkAccessAllowed = true
+            PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { [weak self] avAsset, _, _ in
+                guard let avAsset else { return }
+                DispatchQueue.main.async {
+                    let player = AVPlayer(playerItem: AVPlayerItem(asset: avAsset))
+                    self?.player = player
+                    controller.player = player
+                    player.play()
+                }
+            }
+        }
+    }
+}
+
 /// 大图：系统「实况文本」+ 捏合/双击缩放
 ///
 /// 长按图片里的文字时，由 VisionKit 的 `ImageAnalysisInteraction` 接管：
@@ -894,6 +1038,12 @@ struct ZoomablePhotoView: View {
     @State private var image: UIImage?
     @State private var scale: CGFloat = 1
     @State private var lastScale: CGFloat = 1
+
+    init(asset: PHAsset) {
+        self.asset = asset
+        // 同步取首帧：转场一开始就要有画面，不能先白屏再转圈
+        _image = State(initialValue: LargeImageCache.firstFrame(for: asset))
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -932,6 +1082,11 @@ struct ZoomablePhotoView: View {
             )
         }
         .task(id: asset.localIdentifier) {
+            // 缓存里已经有高清版就直接用，省掉一次解码
+            if let cached = LargeImageCache.cached(asset.localIdentifier), cached.size.width >= 1200 {
+                image = cached
+                return
+            }
             let options = PHImageRequestOptions()
             options.isNetworkAccessAllowed = true
             options.deliveryMode = .highQualityFormat
@@ -942,8 +1097,10 @@ struct ZoomablePhotoView: View {
                 for: asset, targetSize: target,
                 contentMode: .aspectFit, options: options
             ) { img, info in
-                if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded { return }
                 guard let img else { return }
+                let degraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                // 低清先到就先上屏，清晰版到了再替换 —— 不要死等高清那一帧
+                if !degraded { LargeImageCache.store(img, for: asset.localIdentifier) }
                 DispatchQueue.main.async { image = img }
             }
         }
