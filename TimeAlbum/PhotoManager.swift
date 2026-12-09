@@ -54,7 +54,7 @@ struct AlbumModel: Identifiable {
 }
 
 @MainActor
-final class PhotoManager: ObservableObject {
+final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     @Published var groups: [PhotoDayGroup] = []
     /// 每次时间线数据真正刷新时递增，供界面重建聚合缓存（不能只比较数量）。
     @Published var groupsVersion = 0
@@ -64,6 +64,25 @@ final class PhotoManager: ObservableObject {
     @Published var isLoading = false
 
     private let trashKey = "TimeAlbum.trash.v1"
+
+    override init() {
+        super.init()
+        PHPhotoLibrary.shared().register(self)
+    }
+
+    deinit {
+        PHPhotoLibrary.shared().unregister(self)
+    }
+
+    func photoLibraryDidChange(_ changeInstance: PHChange) {
+        // 外部新增/删除照片后自动刷新，不必手动点右上角刷新。
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.loadPhotos()
+            await self.loadTrash()
+            await self.loadAlbums()
+        }
+    }
 
     private func trashRecord() -> [String: TimeInterval] {
         UserDefaults.standard.dictionary(forKey: trashKey) as? [String: TimeInterval] ?? [:]
@@ -137,6 +156,7 @@ final class PhotoManager: ObservableObject {
     }
 
     func loadPhotos() async {
+        guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
 
@@ -219,6 +239,7 @@ final class PhotoManager: ObservableObject {
             rec.removeValue(forKey: item.id)
             saveTrash(rec)
             await loadTrash()
+            await loadPhotos()
         }
         return ok
     }
@@ -229,6 +250,7 @@ final class PhotoManager: ObservableObject {
         if ok {
             saveTrash([:])
             await loadTrash()
+            await loadPhotos()
         }
         return ok
     }

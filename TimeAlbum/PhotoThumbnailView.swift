@@ -40,10 +40,15 @@ struct PhotoThumbnailView: View {
         }
         .clipped()
         .task(id: asset.localIdentifier) {
-            // 已有缓存就不再请求（列数切换很频繁，重复请求会抢 IO）
+            if let requestID {
+                PHImageManager.default().cancelImageRequest(requestID)
+                self.requestID = nil
+            }
+            // 每次都按当前 asset 重置，避免 cell 复用时显示上一张照片。
+            let key = asset.localIdentifier as NSString
+            image = ThumbnailCache.shared.object(forKey: key)
             if image != nil { return }
 
-            let key = asset.localIdentifier as NSString
             // 按实际显示尺寸请求，不固定请求 500px。快速滚动/捏合时减少解码开销。
             let target = CGSize(width: 360, height: 360)
             let options = PHImageRequestOptions()
