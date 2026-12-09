@@ -29,11 +29,13 @@ struct ContentView: View {
     @State private var showMultiDeleteConfirm = false
     @State private var errorMessage: String?
     @State private var infoRequest: PhotoInfoRequest?
+    @State private var isPreparingShare = false
 
     // 滑动多选：记录拖动起点状态和已经经过的格子，避免来回滑动反复切换。
     @State private var selectionDragActive = false
     @State private var selectionDragVisited = Set<String>()
     @State private var selectionDragShouldSelect = true
+    @State private var selectionAnchorOffset: CGPoint = .zero
     @State private var gridCellFrames: [String: CGRect] = [:]
 
     // 捏合缩放缩略图：列数 2~8
@@ -126,9 +128,9 @@ struct ContentView: View {
             NavigationStack {
                 albumPage
                     .navigationDestination(item: $photoRoute) { route in
-                        let assets = route.assetIDs.compactMap { id in
-                            photoManager.groups.flatMap { $0.assets }.first { $0.localIdentifier == id }
-                        }
+                        let assetMap = Dictionary(uniqueKeysWithValues:
+                            photoManager.groups.flatMap { $0.assets }.map { ($0.localIdentifier, $0) })
+                        let assets = route.assetIDs.compactMap { assetMap[$0] }
                         PhotoDetailView(
                             assets: assets, startIndex: route.index,
                             transitionID: route.sourceID, namespace: photoNamespace,
@@ -138,39 +140,9 @@ struct ContentView: View {
                         )
                         .navigationBarBackButtonHidden(true)
                     }
-                    // 标题不再写 App 名：相册页顶部改为「日期大标题」，
-                    // 导航栏只保留右侧的搜索 / 刷新按钮，多选时才显示计数
-                    .navigationTitle(selectMode ? "已选择 \(selectedIDs.count) 张" : "")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
-                            if selectMode {
-                                Button("取消") { exitSelectMode() }
-                            }
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            if selectMode {
-                                Button("全选") {
-                                    selectedIDs = Set(photoManager.groups.flatMap { $0.assets.map { $0.localIdentifier } })
-                                }
-                            } else {
-                                HStack(spacing: 16) {
-                                    Button { showSearch = true } label: {
-                                        Image(systemName: "magnifyingglass")
-                                    }
-                                    Button {
-                                        Task { await photoManager.loadPhotos(); await photoManager.loadTrash(); await photoManager.loadAlbums() }
-                                    } label: { Image(systemName: "arrow.clockwise") }
-                                    // 多选入口放在工具栏，和系统「照片」一致。
-                                    // 缩略图长按不再进多选——那只该是长按识别文字/拖拽
-                                    Button("选择") { enterSelectMode(with: nil) }
-                                        .font(.subheadline)
-                                }
-                            }
-                        }
-                    }
+                    .toolbar(.hidden, for: .navigationBar)
             }
-            .toolbar(selectMode ? .hidden : .automatic, for: .tabBar)
+            .toolbar((selectMode || photoRoute != nil) ? .hidden : .automatic, for: .tabBar)
             .tabItem { Label("相册", systemImage: "photo.stack") }
             .tag(0)
 
@@ -192,6 +164,12 @@ struct ContentView: View {
             .tag(2)
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .task {
+            // 首屏兜底：权限已存在但根节点 .task 错过时机时，也要主动读取一次。
+            if photoManager.groups.isEmpty {
+                await photoManager.loadPhotos()
+            }
+        }
         .onAppear { rebuildDisplayGroups() }
         .onChange(of: groupMode) { _, _ in rebuildDisplayGroups() }
         .onChange(of: photoManager.groupsVersion) { _, _ in rebuildDisplayGroups() }
@@ -275,11 +253,15 @@ struct ContentView: View {
             Spacer()
             Button { shareSelected() } label: {
                 VStack(spacing: 4) {
-                    Image(systemName: "square.and.arrow.up").font(.title3)
-                    Text("分享").font(.caption2)
+                    if isPreparingShare {
+                        ProgressView().font(.title3)
+                    } else {
+                        Image(systemName: "square.and.arrow.up").font(.title3)
+                    }
+                    Text(isPreparingShare ? "准备中" : "分享").font(.caption2)
                 }
             }
-            .disabled(selectedIDs.isEmpty)
+            .disabled(selectedIDs.isEmpty || isPreparingShare)
             Spacer()
             Button { showMultiDeleteConfirm = true } label: {
                 VStack(spacing: 4) {
@@ -330,6 +312,8 @@ struct ContentView: View {
                                     ))
                             }
 
+                        albumToolbar
+
                         ScrollView {
                             LazyVStack(spacing: 26) {
                                 ForEach(groupedPhotos) { group in
@@ -375,6 +359,41 @@ struct ContentView: View {
     }
 
     // MARK: - 顶部日期大标题 + 渐变模糊 + 底部分类栏
+
+    /// 日期下方的操作栏：和日期一起固定在内容最顶部，不再占系统导航栏。
+    private var albumToolbar: some View {
+        HStack(spacing: 18) {
+            if selectMode {
+                Button("取消") { exitSelectMode() }
+                Spacer()
+                Text("已选择 \(selectedIDs.count) 张")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button("全选") {
+                    selectedIDs = Set(photoManager.groups.flatMap { $0.assets.map { $0.localIdentifier } })
+                }
+            } else {
+                Spacer()
+                Button { showSearch = true } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                Button {
+                    Task {
+                        await photoManager.loadPhotos()
+                        await photoManager.loadTrash()
+                        await photoManager.loadAlbums()
+                    }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                Button("选择") { enterSelectMode(with: nil) }
+                    .font(.subheadline)
+            }
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+    }
 
     /// 当前滚动到顶部的日期分组；尚未测量时回退到最新一组。
     private var visibleGroup: PhotoDayGroup? {
@@ -481,43 +500,52 @@ struct ContentView: View {
                 columns: Array(repeating: GridItem(.fixed(cellSize), spacing: spacing), count: cols),
                 spacing: spacing
             ) {
-                ForEach(Array(group.assets.enumerated()), id: \.offset) { index, asset in
-                    thumbnailView(asset: asset, group: group, index: index, size: cellSize)
+                ForEach(group.assets, id: \.localIdentifier) { asset in
+                    thumbnailView(asset: asset, group: group, size: cellSize)
                 }
             }
-            // 列数变化时重建网格，彻底避免 LazyVGrid 的 cell 复用错位
-            .id("\(group.id)-\(cols)")
+            // 数据刷新也重建网格，删除后不保留旧 cell 的画面。
+            .id("\(group.id)-\(cols)-\(photoManager.groupsVersion)")
         }
     }
 
-    /// 单个缩略图：单击看大图 / 长按进入多选（勾选框只在多选模式才显示）
+    /// 单个缩略图：普通模式只保留点击，不挂任何拖拽手势，避免干扰列表滚动。
     @ViewBuilder
-    private func thumbnailView(asset: PHAsset, group: PhotoDayGroup, index: Int, size: CGFloat) -> some View {
-        let isSelected = selectedIDs.contains(asset.localIdentifier)
-        ZStack(alignment: .topTrailing) {
-            Button {
-                if selectMode {
-                    toggleSelection(asset.localIdentifier)
-                } else {
-                    startIndex = index
-                    photoRoute = PhotoRoute(
-                        groupID: group.id, index: index,
-                        assetIDs: group.assets.map { $0.localIdentifier },
-                        sourceID: asset.localIdentifier
-                    )
+    private func thumbnailView(asset: PHAsset, group: PhotoDayGroup, size: CGFloat) -> some View {
+        let face = thumbnailFace(asset: asset, size: size)
+        if selectMode {
+            face
+                .contentShape(Rectangle())
+                .onTapGesture { toggleSelection(asset.localIdentifier) }
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear.preference(
+                            key: GridCellFramesKey.self,
+                            value: [asset.localIdentifier: proxy.frame(in: .global)]
+                        )
+                    }
                 }
+                // 多选时使用独占拖拽：拖动不会被按钮/滚动误判成一次点击。
+                .gesture(selectionDragGesture(for: asset))
+        } else {
+            Button {
+                openPhoto(asset, in: group)
             } label: {
-                PhotoThumbnailView(asset: asset)
-                    .frame(width: size, height: size)
-                    .clipped()
+                face
             }
             .buttonStyle(.plain)
             .matchedTransitionSource(id: asset.localIdentifier, in: photoNamespace)
-            .overlay(
-                RoundedRectangle(cornerRadius: 3)
-                    .stroke(isSelected ? Color.blue : Color.clear, lineWidth: 3)
-            )
+        }
+    }
 
+    private func thumbnailFace(asset: PHAsset, size: CGFloat) -> some View {
+        let isSelected = selectedIDs.contains(asset.localIdentifier)
+        return ZStack(alignment: .topTrailing) {
+            PhotoThumbnailView(asset: asset)
+                .frame(width: size, height: size)
+                .clipped()
+            RoundedRectangle(cornerRadius: 3)
+                .stroke(isSelected ? Color.blue : Color.clear, lineWidth: 3)
             if selectMode {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .font(.title3)
@@ -527,42 +555,43 @@ struct ContentView: View {
             }
         }
         .frame(width: size, height: size)
-        .background {
-            if selectMode {
-                GeometryReader { proxy in
-                    Color.clear.preference(
-                        key: GridCellFramesKey.self,
-                        // 手势位置与命中框统一使用屏幕坐标，避免滚动内容坐标系偏移。
-                        value: [asset.localIdentifier: proxy.frame(in: .global)]
-                    )
-                }
-            }
-        }
-        // 进入多选后，从任意格子开始拖动即可连续勾选/取消。
-        .simultaneousGesture(
-            DragGesture(minimumDistance: selectMode ? 8 : .greatestFiniteMagnitude,
-                        coordinateSpace: .global)
-                .onChanged { value in
-                    guard selectMode else { return }
-                    if !selectionDragActive {
-                        beginSelectionDrag(at: asset.localIdentifier)
-                    }
-                    updateSelectionDrag(at: value.location)
-                }
-                .onEnded { _ in
-                    selectionDragActive = false
-                    selectionDragVisited.removeAll()
-                }
-        )
-        // 这里刻意不加 onLongPressGesture：
-        // 系统「照片」里长按缩略图不会进入多选（多选是点右上角「选择」），
-        // 长按留给拖拽/预览，缩略图长按触发多选是上一版的错误交互
     }
 
-    private func beginSelectionDrag(at id: String) {
+    private func selectionDragGesture(for asset: PHAsset) -> some Gesture {
+        DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            .onChanged { value in
+                if !selectionDragActive {
+                    beginSelectionDrag(at: asset.localIdentifier, location: value.location)
+                }
+                updateSelectionDrag(at: value.location)
+            }
+            .onEnded { _ in
+                selectionDragActive = false
+                selectionDragVisited.removeAll()
+            }
+    }
+
+    private func openPhoto(_ asset: PHAsset, in group: PhotoDayGroup) {
+        let allAssets = photoManager.groups.flatMap { $0.assets }
+        guard let globalIndex = allAssets.firstIndex(where: { $0.localIdentifier == asset.localIdentifier }) else { return }
+        startIndex = globalIndex
+        photoRoute = PhotoRoute(
+            groupID: group.id, index: globalIndex,
+            assetIDs: allAssets.map { $0.localIdentifier },
+            sourceID: asset.localIdentifier
+        )
+    }
+
+    private func beginSelectionDrag(at id: String, location: CGPoint) {
         selectionDragActive = true
         selectionDragShouldSelect = !selectedIDs.contains(id)
         selectionDragVisited = [id]
+        // 用手指落点与起点格子中心的差值校准整次拖动，消除坐标系/内边距偏移。
+        if let frame = gridCellFrames[id] {
+            selectionAnchorOffset = CGPoint(x: frame.midX - location.x, y: frame.midY - location.y)
+        } else {
+            selectionAnchorOffset = .zero
+        }
         if selectionDragShouldSelect {
             selectedIDs.insert(id)
         } else {
@@ -571,8 +600,10 @@ struct ContentView: View {
     }
 
     private func updateSelectionDrag(at point: CGPoint) {
+        let calibrated = CGPoint(x: point.x + selectionAnchorOffset.x,
+                                 y: point.y + selectionAnchorOffset.y)
         guard selectionDragActive,
-              let id = gridCellFrames.first(where: { $0.value.contains(point) })?.key,
+              let id = gridCellFrames.first(where: { $0.value.contains(calibrated) })?.key,
               !selectionDragVisited.contains(id) else { return }
         selectionDragVisited.insert(id)
         if selectionDragShouldSelect {
@@ -598,27 +629,55 @@ struct ContentView: View {
     }
 
     private func shareSelected() {
-        guard !selectedIDs.isEmpty else { return }
+        guard !selectedIDs.isEmpty, !isPreparingShare else { return }
+        isPreparingShare = true
         let ids = Array(selectedIDs)
         let result = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
-        var images: [UIImage] = []
-        let options = PHImageRequestOptions()
-        options.isNetworkAccessAllowed = true
-        options.deliveryMode = .fastFormat
-        let group = DispatchGroup()
-        result.enumerateObjects { asset, _, _ in
-            group.enter()
+        var assets: [PHAsset] = []
+        result.enumerateObjects { asset, _, _ in assets.append(asset) }
+
+        Task {
+            // 后台最多并发 4 张，避免同时解码几十张大图；绝不阻塞主线程。
+            let images = await withTaskGroup(of: UIImage?.self) { group in
+                var iterator = assets.makeIterator()
+                for _ in 0..<min(4, assets.count) {
+                    if let asset = iterator.next() {
+                        group.addTask { await Self.loadShareImage(asset) }
+                    }
+                }
+                var loaded: [UIImage] = []
+                for await image in group {
+                    if let image { loaded.append(image) }
+                    if let asset = iterator.next() {
+                        group.addTask { await Self.loadShareImage(asset) }
+                    }
+                }
+                return loaded
+            }
+            isPreparingShare = false
+            guard !images.isEmpty else {
+                errorMessage = "无法读取所选照片，请重试"
+                return
+            }
+            multiShareItems = images
+            showMultiShare = true
+        }
+    }
+
+    private nonisolated static func loadShareImage(_ asset: PHAsset) async -> UIImage? {
+        await withCheckedContinuation { continuation in
+            let options = PHImageRequestOptions()
+            options.isNetworkAccessAllowed = true
+            options.deliveryMode = .highQualityFormat
+            options.resizeMode = .fast
             PHImageManager.default().requestImage(
                 for: asset, targetSize: CGSize(width: 600, height: 600),
                 contentMode: .aspectFit, options: options
-            ) { img, _ in
-                if let img { images.append(img) }
-                group.leave()
+            ) { image, info in
+                if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded { return }
+                continuation.resume(returning: image)
             }
         }
-        group.wait()
-        multiShareItems = images
-        showMultiShare = true
     }
 
     private func deleteSelected() {
