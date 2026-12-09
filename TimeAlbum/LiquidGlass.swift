@@ -69,8 +69,8 @@ struct LiquidGlassGroup<Content: View>: View {
     let content: Content
 
     init(spacing: CGFloat = 12, @ViewBuilder content: () -> Content) {
-        self.content = content()
         self.spacing = spacing
+        self.content = content()
     }
 
     @ViewBuilder
@@ -80,5 +80,35 @@ struct LiquidGlassGroup<Content: View>: View {
         } else {
             content
         }
+    }
+}
+
+/// 全局统一的圆形玻璃按钮。
+///
+/// 参照系统「照片」的圆形浮层控件：白到浅灰的柔和玻璃、一圈极细的轮廓线、
+/// 底下一点淡淡的投影。整个 App 里所有工具按钮都用它，避免同一屏上
+/// 既出现胶囊、又出现裸图标，材质不统一就会显得廉价。
+struct CircleGlassButton: View {
+    let system: String
+    var size: CGFloat = 44
+    var tint: Color = .primary
+    var weight: Font.Weight = .semibold
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: system)
+                .font(.system(size: size * 0.40, weight: weight))
+                .foregroundStyle(tint)
+                .frame(width: size, height: size)
+                .liquidGlass(Circle(), interactive: true)
+                .overlay {
+                    // 细轮廓线：玻璃本身只有高光，加上这一圈才有实体感。
+                    Circle()
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
+                }
+                .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+        }
+        .buttonStyle(.plain)
     }
 }
