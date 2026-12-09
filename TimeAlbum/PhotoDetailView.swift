@@ -376,7 +376,7 @@ struct PhotoDetailView: View {
     }
 
     // 识别文字不再走这里的自建面板：
-    // 大图本身用 VisionKit 的 ImageAnalysisOverlayView（见文件末尾 ZoomablePhotoView），
+    // 大图本身用 VisionKit 的 ImageAnalysisInteraction（见文件末尾 ZoomablePhotoView），
     // 长按图片里的文字就是系统「实况文本」——蓝框选中 + 拷贝/全选/查询/翻译菜单。
 
     private func toast(_ text: String) {
@@ -784,7 +784,7 @@ struct FilmThumb: View {
 
 /// 大图：系统「实况文本」+ 捏合/双击缩放
 ///
-/// 长按图片里的文字时，由 VisionKit 的 `ImageAnalysisOverlayView` 接管：
+/// 长按图片里的文字时，由 VisionKit 的 `ImageAnalysisInteraction` 接管：
 /// 文字会被系统自己框成蓝色高亮，底下弹出「拷贝 / 全选 / 查询 / 翻译 ›」——
 /// 这就是系统照片 App 的那一套，不是我们画的。之前是自建一个「识别到的文字」列表，
 /// 交互完全不对。
@@ -849,16 +849,19 @@ struct ZoomablePhotoView: View {
     }
 }
 
-/// 把 UIImage 交给 VisionKit 的实况文本层。
+/// 把 UIImage 交给 VisionKit 的实况文本交互。
 ///
-/// `ImageAnalysisOverlayView` 是 iOS 16 起的系统控件（系统「照片」「相机」长按识字的同一个实现）：
+/// iOS 上使用 `ImageAnalysisInteraction`（iOS 16+），通过
+/// `imageView.addInteraction(_:)` 挂到图片上；`ImageAnalysisOverlayView`
+/// 是 macOS 13+ 的对应类，iOS SDK 里不存在，不能混用。
 /// 设置 `analysis` 之后，长按图片里的文字会出现系统的蓝色选中框与
 /// 「拷贝 / 全选 / 查询 / 翻译」菜单，并支持拖选、点按选词。
 final class LiveTextContainer: UIView {
     private let imageView = UIImageView()
-    private let overlay = ImageAnalysisOverlayView()
+    private let interaction = ImageAnalysisInteraction()
     private var analyzedImage: ObjectIdentifier?
     private var task: Task<Void, Never>?
+    private var analysisWorkItem: DispatchWorkItem?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -868,21 +871,14 @@ final class LiveTextContainer: UIView {
         imageView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(imageView)
 
-        overlay.translatesAutoresizingMaskIntoConstraints = false
-        overlay.trackingImageView = imageView
-        // .automatic = 文字选中 + 电话/地址/链接等数据检测，和系统照片一致
-        overlay.preferredInteractionTypes = .automatic
-        addSubview(overlay)
+        interaction.preferredInteractionTypes = .automatic
+        imageView.addInteraction(interaction)
 
         NSLayoutConstraint.activate([
             imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
             imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
             imageView.topAnchor.constraint(equalTo: topAnchor),
             imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            overlay.leadingAnchor.constraint(equalTo: leadingAnchor),
-            overlay.trailingAnchor.constraint(equalTo: trailingAnchor),
-            overlay.topAnchor.constraint(equalTo: topAnchor),
-            overlay.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
     }
 
@@ -890,27 +886,68 @@ final class LiveTextContainer: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func setImage(_ image: UIImage, interactionsEnabled: Bool) {
-        overlay.isUserInteractionEnabled = interactionsEnabled
-        overlay.preferredInteractionTypes = interactionsEnabled ? .automatic : []
+        imageView.isUserInteractionEnabled = interactionsEnabled
+        interaction.preferredInteractionTypes = interactionsEnabled ? .automatic : []
+
+        guard interactionsEnabled else {
+            // 缩放/翻页时不分析；恢复 1 倍后按需重新启动。
+            if analyzedImage != nil {
+                analyzedImage = nil
+                cancelAnalysis()
+            }
+            imageView.image = image
+            return
+        }
 
         let id = ObjectIdentifier(image)
         guard analyzedImage != id else { return }
         analyzedImage = id
 
         imageView.image = image
-        overlay.analysis = nil
+        interaction.analysis = nil
         task?.cancel()
+        analysisWorkItem?.cancel()
 
-        guard let cg = image.cgImage else { return }
-        task = Task { @MainActor [weak self] in
-            let configuration = ImageAnalyzer.Configuration([.text])
-            let analyzer = ImageAnalyzer()
-            guard let result = try? await analyzer.analyze(
-                cg, orientation: .up, configuration: configuration
-            ) else { return }
-            guard !Task.isCancelled, let self else { return }
-            self.overlay.analysis = result
+        // 不在出现图片的当帧启动识别：翻照片时连续全分辨率 OCR 会明显发热。
+        // 停留 450ms 后才分析；期间退出页面/换图会取消尚未开始的任务。
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let cg = self.downsampledCGImage(from: image) else { return }
+            self.task = Task { @MainActor [weak self] in
+                let configuration = ImageAnalyzer.Configuration([.text])
+                let analyzer = ImageAnalyzer()
+                guard let result = try? await analyzer.analyze(
+                    cg, orientation: .up, configuration: configuration
+                ) else { return }
+                guard !Task.isCancelled, let self else { return }
+                self.interaction.analysis = result
+            }
         }
+        analysisWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+    }
+
+    /// 识别只需要文字可读，不需要 2600px 原图。长边限制到 1400px，
+    /// 避免 VisionKit 为大图分配多块中间缓冲区。
+    private func downsampledCGImage(from image: UIImage) -> CGImage? {
+        guard let cg = image.cgImage else { return nil }
+        let longest = max(cg.width, cg.height)
+        guard longest > 1400 else { return cg }
+        let scale = 1400.0 / Double(longest)
+        let size = CGSize(width: CGFloat(cg.width) * scale, height: CGFloat(cg.height) * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { context in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }.cgImage
+    }
+
+    func cancelAnalysis() {
+        analysisWorkItem?.cancel()
+        analysisWorkItem = nil
+        task?.cancel()
+        task = nil
+        interaction.analysis = nil
     }
 }
 
@@ -924,6 +961,10 @@ struct LiveTextImageView: UIViewRepresentable {
 
     func updateUIView(_ uiView: LiveTextContainer, context: Context) {
         uiView.setImage(image, interactionsEnabled: interactionsEnabled)
+    }
+
+    static func dismantleUIView(_ uiView: LiveTextContainer, coordinator: ()) {
+        uiView.cancelAnalysis()
     }
 }
 
