@@ -134,6 +134,16 @@ h1{margin:0 0 14px;font-size:44px;line-height:1.14;letter-spacing:-1px;font-weig
 .notes li:first-child::before{top:12px}
 .notes b{font-weight:600}
 .block{max-width:760px;margin:0 auto}
+.shots{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:22px}
+@media (max-width:820px){.shots{grid-template-columns:repeat(2,1fr);gap:14px}}
+.shot{margin:0}
+.shot img{
+  width:100%;height:auto;display:block;border-radius:20px;
+  border:.5px solid var(--hair);box-shadow:var(--shadow);background:var(--card);
+  aspect-ratio:9/19.5;object-fit:cover;object-position:top;
+}
+.shot figcaption{margin-top:9px;font-size:12.5px;color:var(--ink-3);text-align:center;letter-spacing:.1px}
+
 
 .files{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 @media (max-width:640px){.files{grid-template-columns:1fr}}
@@ -238,22 +248,41 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
 
   </section>
 
-  <h2 class="section-title">2.0.0 这一版改了什么</h2>
-  <p class="section-sub">外观与交互整体重做，越往上越新。</p>
+  <h2 class="section-title" id="shots">实机截图</h2>
+  <p class="section-sub">iPhone 17 Pro 上直接截的，没修图。</p>
+
+  <section class="shots block">
+    <figure class="shot reveal">
+      <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/ZJKKbrGVloptcExSmimcBSEdnie" alt="相册主界面：按天分组的时间线网格" loading="lazy">
+      <figcaption>一条时间线，按天分组</figcaption>
+    </figure>
+    <figure class="shot reveal">
+      <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/ZHWGbSDvSouOxIxVJDdcjevhnKf" alt="全部相簿：封面带张数的卡片" loading="lazy">
+      <figcaption>相簿封面就是里面最新那张</figcaption>
+    </figure>
+    <figure class="shot reveal">
+      <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/VeVQbCSYzo8usbx7Pg6cNAWhnlb" alt="沉浸大图：点一下只剩照片" loading="lazy">
+      <figcaption>点一下，界面退场，只剩照片</figcaption>
+    </figure>
+    <figure class="shot reveal">
+      <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/Rx6XbY2EIoDyMcxVOvDcfggznag" alt="设置里的关于页" loading="lazy">
+      <figcaption>关于页：版本、权限、资助一目了然</figcaption>
+    </figure>
+  </section>
+
+  <h2 class="section-title">好用在哪</h2>
+  <p class="section-sub">没有花活，都是每天真会碰到的几下。</p>
 
   <div class="block">
     <div class="card">
       <ul class="notes">
-        <li><b>欢迎页重做</b>：首次启动五屏引导，近白底 + 单一系统蓝，图标按各自含义演一次关键帧小动画（星光落位、九宫格铺开、心形跳动、玻璃拧正、锁扣合），播完即停。</li>
-        <li><b>固定「收藏」相簿</b>：常驻相簿列表首位，和系统「照片」的收藏双向同步，旧的本地收藏会自动迁移。</li>
-        <li><b>确认框改系统原生</b>：「移到最近删除」「删除这一组」改成系统 alert，带原生弹入动画。</li>
-        <li><b>多选拖选重写</b>：改成逐格命中 + 长按触发，只选手指扫过的区域，支持反选，不限拖动方向，上滑不再误选。</li>
-        <li><b>相簿详情去掉「完成」</b>：右上角不再有多余按钮，左滑返回即可。</li>
-        <li><b>全局磨砂背景</b>：相册、相簿、回收站、设置共用一套背景，取最近一张照片做淡磨砂，滚动时颜色透上来。</li>
-        <li><b>背景自定义</b>：可挑任意一张当背景，图片落盘保存，重启后依然生效。</li>
-        <li><b>启动遮罩</b>：用选定照片做模糊底，中间图标轻微呼吸，照片读完自动淡出；模糊半径与样式可调。</li>
-        <li><b>时间索引条移除</b>：右侧自绘时间条整套删掉，只保留系统原生滚动滑块。</li>
-        <li><b>设置进底栏</b>：设置成为底栏第 4 项。</li>
+        <li><b>点一下就是大图</b>：缩略图上轻点，顶栏、缩略条、工具栏一起淡出，只剩照片铺满屏幕；再点一下全回来。双指捏合、双击都能放大，放大状态下单点先还原，不会误退出。</li>
+        <li><b>缩略图是真清晰</b>：网格和相簿封面都按原图解码，不再先给一张模糊的降采样图占位，滑到哪儿都是清楚的。</li>
+        <li><b>相簿封面会说话</b>：每本相簿直接显示里面最新那张照片，右下角标着张数，不用点进去猜。</li>
+        <li><b>加照片不用来回切</b>：多选后「加入相簿」，可以当场新建一本并放进去，新的立刻顶到列表最前面，不用返回再点一次。</li>
+        <li><b>时间索引随手滑</b>：照片多的时候，右侧索引条按年、月拖动，几千张也一下跳到位。</li>
+        <li><b>设置里能看清一切</b>：版本号、照片权限状态、缩略图缓存占用都摆在明面上，缓存随时可清。</li>
+        <li><b>完全免费，也不打算收费</b>：不发广告、不卖数据、不做订阅。喜欢的话可以在「关于」里资助一杯咖啡，但功能上人人一样。</li>
       </ul>
     </div>
   </div>
