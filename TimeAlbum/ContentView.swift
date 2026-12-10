@@ -523,7 +523,6 @@ struct ContentView: View {
                     // 拖选时格子和手指都用这一套坐标系，滚动时两边同步位移，
                     // 不会再出现「点在上半屏、选中下半屏」的错位。
                     .coordinateSpace(name: "albumGrid")
-                    .scrollDisabled(selectionDragActive)
                     .refreshable {
                         // 和系统照片一致：在相册顶部往下拉即可刷新
                         await photoManager.loadPhotos()
@@ -864,6 +863,7 @@ struct ContentView: View {
                 // 长按 0.18s 才进入框选；手指一移动超过 16pt 就判失败，
                 // 所以单纯的上下滑动只会滚动列表、不会误选
                 .simultaneousGesture(selectionDragGesture(for: asset))
+                .simultaneousGesture(quickRowSelectionGesture(for: asset))
         } else {
             // 这里原来用 Button + onLongPressGesture：Button 自己的点击手势会吃掉长按，
             // 在 ScrollView / LazyVGrid 里尤其明显，所以「长按选中」一直不生效。
@@ -982,6 +982,26 @@ struct ContentView: View {
                 updateSelectionDrag(at: drag.location)
             }
             .onEnded { _ in endSelectionDrag() }
+    }
+
+    /// 横向快划选行：不用先长按，直接横着扫过网格就连续选中。
+    /// 只认「横向」这一种：竖向滑动仍然交给 ScrollView 滚动，
+    /// 所以多选状态下照样能上下翻页，不会因为手指压在缩略图上就卡住不动。
+    private func quickRowSelectionGesture(for asset: PHAsset) -> some Gesture {
+        DragGesture(minimumDistance: 18, coordinateSpace: .named("albumGrid"))
+            .onChanged { value in
+                let dx = abs(value.translation.width)
+                let dy = abs(value.translation.height)
+                // 竖向为主 → 放给滚动视图，不进入框选
+                guard dx > dy * 1.15, dx > 18 else { return }
+                if !selectionDragActive || selectionDragStart != value.startLocation {
+                    beginSelectionDrag(at: asset.localIdentifier, point: value.startLocation)
+                }
+                updateSelectionDrag(at: value.location)
+            }
+            .onEnded { _ in
+                endSelectionDrag()
+            }
     }
 
     private func openPhoto(_ asset: PHAsset, in group: PhotoDayGroup) {
