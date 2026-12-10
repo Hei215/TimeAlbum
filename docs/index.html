@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>相册 2.0.0（Build 28）下载 · 按时间分类的相册</title>
+<meta name="description" content="相册——主打按时间分类的 iOS 相册，照片按拍摄日期自动排成时间线，按天分组，比苹果官方相册更直观、更简洁。支持未签名 IPA 与完整源码包下载。" />
+<style>
+  :root{
+    --bg:#f3f4f7;
+    --card:#ffffff;
+    --ink:#12141a;
+    --sub:#6b7280;
+    --line:rgba(17,20,28,.08);
+    --blue:#0a84ff;
+    --green:#34c759;
+    --radius:20px;
+    --shadow:0 1px 2px rgba(16,20,30,.04), 0 12px 32px rgba(16,20,30,.06);
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#0b0c0f;
+      --card:#16181d;
+      --ink:#f2f3f6;
+      --sub:#9aa1ad;
+      --line:rgba(255,255,255,.09);
+      --shadow:0 1px 2px rgba(0,0,0,.4), 0 14px 36px rgba(0,0,0,.5);
+    }
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;}
+  body{
+    background:var(--bg);
+    color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro SC","PingFang SC","Helvetica Neue","Noto Sans SC",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;
+    line-height:1.65;
+  }
+  .wrap{max-width:720px;margin:0 auto;padding:0 20px 72px;}
+
+  /* 顶部 */
+  header{
+    position:sticky;top:0;z-index:20;
+    backdrop-filter:saturate(180%) blur(20px);
+    -webkit-backdrop-filter:saturate(180%) blur(20px);
+    background:color-mix(in srgb, var(--bg) 78%, transparent);
+    border-bottom:1px solid var(--line);
+  }
+  .bar{
+    max-width:720px;margin:0 auto;padding:12px 20px;
+    display:flex;align-items:center;gap:12px;
+  }
+  .mark{
+    width:30px;height:30px;border-radius:8px;flex:0 0 auto;
+    overflow:hidden;background:#fff;
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:0 2px 8px rgba(0,0,0,.18), 0 0 0 1px rgba(0,0,0,.06);
+  }
+  .mark img{width:100%;height:100%;display:block;object-fit:cover;}
+  .bar-title{font-size:15px;font-weight:600;letter-spacing:.2px;}
+  .bar-tag{
+    margin-left:auto;font-size:12px;color:var(--sub);
+    border:1px solid var(--line);border-radius:999px;padding:3px 10px;
+    white-space:nowrap;
+  }
+
+  /* 封面 */
+  .hero{padding:44px 0 8px;text-align:center;}
+  .app-icon{
+    width:96px;height:96px;border-radius:24px;margin:0 auto 18px;
+    overflow:hidden;background:#0a84ff;
+    box-shadow:0 18px 40px rgba(10,132,255,.28), 0 0 0 1px rgba(0,0,0,.06);
+  }
+  .app-icon img{width:100%;height:100%;display:block;object-fit:cover;}
+  .lead{
+    margin:14px auto 0;max-width:430px;font-size:15px;line-height:1.75;color:var(--sub);
+  }
+  .lead b{color:var(--ink);font-weight:600;}
+  h1{margin:0;font-size:30px;line-height:1.25;letter-spacing:-.5px;}
+  .version{
+    margin-top:8px;font-size:14px;color:var(--sub);
+  }
+  .version b{color:var(--ink);font-weight:600;}
+
+  /* 下载 */
+  .download{margin:26px 0 10px;display:flex;flex-direction:column;gap:10px;align-items:center;}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:8px;
+    width:100%;max-width:380px;
+    padding:15px 20px;border-radius:16px;
+    font-size:16px;font-weight:600;text-decoration:none;
+    background:var(--blue);color:#fff;
+    box-shadow:0 10px 24px rgba(10,132,255,.28);
+    transition:transform .12s ease, opacity .12s ease;
+  }
+  .btn:active{transform:scale(.98);opacity:.92;}
+  .btn.ghost{
+    background:transparent;color:var(--ink);
+    border:1px solid var(--line);box-shadow:none;font-weight:500;font-size:15px;
+  }
+  .hint{font-size:13px;color:var(--sub);text-align:center;margin:2px 0 0;}
+
+  /* 卡片 */
+  .card{
+    background:var(--card);border-radius:var(--radius);
+    box-shadow:var(--shadow);border:1px solid var(--line);
+    padding:20px 20px 8px;margin-top:26px;
+  }
+  .card h2{
+    font-size:15px;font-weight:600;margin:0 0 6px;letter-spacing:.2px;
+  }
+  .card h2 .dot{
+    display:inline-block;width:6px;height:6px;border-radius:50%;
+    background:var(--green);margin-right:8px;vertical-align:middle;
+  }
+  .item{display:flex;gap:10px;padding:11px 0;border-top:1px solid var(--line);}
+  .item:first-of-type{border-top:none;}
+  .item .k{
+    flex:0 0 auto;font-size:13px;color:var(--sub);min-width:74px;
+  }
+  .item .v{flex:1;font-size:14px;}
+  .item .v code{
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+    font-size:12.5px;background:rgba(127,127,127,.14);
+    padding:1px 6px;border-radius:6px;
+  }
+
+  /* 更新列表 */
+  ul.notes{list-style:none;margin:4px 0 16px;padding:0;}
+  ul.notes li{
+    position:relative;padding:10px 0 10px 22px;font-size:14.5px;
+    border-top:1px solid var(--line);
+  }
+  ul.notes li:first-child{border-top:none;}
+  ul.notes li::before{
+    content:"";position:absolute;left:4px;top:20px;
+    width:7px;height:7px;border-radius:50%;background:var(--blue);opacity:.75;
+  }
+  ul.notes li b{font-weight:600;}
+  .sec-title{
+    font-size:12px;letter-spacing:.12em;text-transform:uppercase;
+    color:var(--sub);margin:26px 0 0;padding:0 4px;
+  }
+
+  footer{
+    margin-top:34px;text-align:center;font-size:12.5px;color:var(--sub);
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="bar">
+    <div class="mark" aria-hidden="true">
+      <img src="./assets/appicon.png" alt="相册 App 图标">
+    </div>
+    <span class="bar-title">相册</span>
+    <span class="bar-tag">2.0.0 · Build 28</span>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section class="hero">
+    <div class="app-icon" aria-hidden="true">
+      <img src="./assets/appicon.png" alt="相册 App 图标">
+    </div>
+    <h1>相册</h1>
+    <p class="version">版本 <b>2.0.0</b>（Build 28）</p>
+    <p class="lead"><b>主打按时间分类</b>的相册。所有照片按拍摄日期自动排成一条时间线，按天分组、标清日期和张数；相比苹果官方相册，<b>更直观、更简洁</b>——没有「为你推荐」「回忆」这些入口，也没有层层分类，打开就是时间，往上滑就是过去。</p>
+
+    <div class="download">
+      <a class="btn" id="dl-primary" href="#" rel="noopener">
+        下载未签名 IPA
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path d="M12 4v10m0 0l-3.6-3.6M12 14l3.6-3.6M5 19h14" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </a>
+      <a class="btn ghost" id="dl-source" href="#" rel="noopener">下载源码包（zip）</a>
+      <p class="hint">未签名，需要用 Sideloadly / AltStore 自签后安装</p>
+    </div>
+  </section>
+
+  <p class="sec-title">本次更新</p>
+  <div class="card">
+    <h2><span class="dot"></span>2.0.0 外观与交互重做</h2>
+    <ul class="notes">
+      <li><b>全局磨砂背景</b>：相册、相簿、回收站、设置四个页面共用同一套背景，取最近一张照片做淡磨砂底，滚动时照片颜色会透上来。</li>
+      <li><b>背景自定义</b>：可从相册里挑任意一张当背景，图片落盘保存，重启、重启手机都在，不依赖照片权限。</li>
+      <li><b>启动遮罩</b>：启动时用选定的照片做模糊底，中间图标轻微呼吸，照片读完自动淡出；模糊半径和样式（纯模糊 / 磨砂白 / 磨砂暗）都可调。</li>
+      <li><b>多选拖选重写</b>：改成「阅读顺序连续区间」模型，从按下那一格开始按住拖动，只会选中手指扫过的连续区间，不再整行整行变蓝。</li>
+      <li><b>时间索引条移除</b>：右侧自绘的时间条整套删掉，只保留系统原生滚动滑块，滚动和滑动不再互相抢手势。</li>
+      <li><b>设置进底栏</b>：设置成为底栏第 4 项，相簿页右上角的齿轮入口已去掉。</li>
+    </ul>
+  </div>
+
+  <p class="sec-title">相册与相簿</p>
+  <div class="card">
+    <h2><span class="dot"></span>浏览、整理与回收站</h2>
+    <ul class="notes">
+      <li><b>按拍摄日期分组</b>：照片从新到旧排成一条时间线，按天分组，每组标出日期和当天张数，一眼看出「这天拍了什么」，比系统相册的聚合视图更直接。</li>
+      <li><b>网格更接近系统照片</b>：默认 5 列，间距 1.5pt，双指捏合 3～8 列。</li>
+      <li><b>缩略图更顺</b>：并发闸门限制同时解码 8 张，配合缓存，快速滑动不掉帧。</li>
+      <li><b>分组信息完整</b>：每组显示「N 张 / 总大小」，大小后台计算并缓存。</li>
+      <li><b>每组「•••」菜单</b>：全选、分享整组、移到最近删除。</li>
+      <li><b>相簿增强</b>：新建相簿、多选后「加入相簿」、智能相簿，长按可置顶 / 重命名 / 换封面。</li>
+      <li><b>大图页</b>：下拉关闭、贴边左滑返回，底部胶囊含收藏、信息、加入相簿、调整。</li>
+      <li><b>回收站</b>：多选批量恢复或彻底删除，也可一键清空。</li>
+    </ul>
+  </div>
+
+  <p class="sec-title">文件信息</p>
+  <div class="card">
+    <div class="item">
+      <span class="k">安装包</span>
+      <span class="v">TimeAlbum-2.0.0-b28-unsigned.ipa · 约 2.0 MB</span>
+    </div>
+    <div class="item">
+      <span class="k">源码包</span>
+      <span class="v">TimeAlbum-2.0.0-b28-source.zip · 约 771 KB</span>
+    </div>
+    <div class="item">
+      <span class="k">源码内容</span>
+      <span class="v">工程根目录结构，含 <code>TimeAlbum/</code>、<code>TimeAlbum.xcodeproj</code>、README、.gitignore；已移除 <code>build/</code>、日志与 Xcode 用户数据</span>
+    </div>
+    <div class="item">
+      <span class="k">校验</span>
+      <span class="v"><code>CFBundleVersion = 28</code> · <code>CURRENT_PROJECT_VERSION = 28</code> · <code>MARKETING_VERSION = 2.0.0</code></span>
+    </div>
+    <div class="item">
+      <span class="k">系统要求</span>
+      <span class="v">iOS 26.0 及以上</span>
+    </div>
+    <div class="item">
+      <span class="k">签名</span>
+      <span class="v">未签名包，自带设备无法直接安装，需自行签名</span>
+    </div>
+  </div>
+
+  <footer>相册 · 一个只用 SwiftUI + PhotoKit 写的本地相册</footer>
+</main>
+
+<script>
+  /* ============================================================
+     下载地址配置：把下面两个常量换成你的真实链接即可
+     - 建议指向 GitHub Releases 里的资产地址，
+       例如 https://github.com/<用户名>/<仓库>/releases/download/b28/xxx.ipa
+     ============================================================ */
+  var DOWNLOAD_IPA = "https://github.com/Hei215/TimeAlbum/releases/download/v2.0.0-b28/TimeAlbum-2.0.0-b28-unsigned.ipa";
+  var DOWNLOAD_SOURCE = "https://github.com/Hei215/TimeAlbum/releases/download/v2.0.0-b28/TimeAlbum-2.0.0-b28-source.zip";
+
+  (function () {
+    var a = document.getElementById("dl-primary");
+    var b = document.getElementById("dl-source");
+    if (DOWNLOAD_IPA) { a.href = DOWNLOAD_IPA; } else { a.href = "#"; a.style.opacity = ".5"; }
+    if (DOWNLOAD_SOURCE) { b.href = DOWNLOAD_SOURCE; } else { b.href = "#"; b.style.opacity = ".5"; }
+  })();
+</script>
+</body>
+</html>
