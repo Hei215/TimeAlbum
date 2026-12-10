@@ -175,11 +175,13 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
     </div>
 
     <div class="cta" id="download">
-      <a class="btn glass-blue btn-primary" id="dl-primary" href="#" rel="noopener">
+      <a class="btn glass-blue btn-primary" id="dl-primary" rel="noopener"
+         href="https://github.com/Hei215/TimeAlbum/releases/download/v2.0.0-b28/TimeAlbum-2.0.0-b28-unsigned.ipa">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>
-        <span>下载未签名 IPA</span>
+        <span>下载 iOS 版</span>
       </a>
-      <a class="btn glass btn-ghost" id="dl-source" href="#" rel="noopener">下载源码包</a>
+      <a class="btn glass btn-ghost" id="dl-source" rel="noopener"
+         href="https://github.com/Hei215/TimeAlbum/releases/download/v2.0.0-b28/TimeAlbum-2.0.0-b28-source.zip">下载源码包</a>
     </div>
     <p class="hint">未签名，需用 Sideloadly / AltStore / TrollStore 自签后安装</p>
   </section>
@@ -281,17 +283,6 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
 </main>
 
 <script>
-/* 下载地址：指向 GitHub Release 资产 */
-var DOWNLOAD_IPA = "https://github.com/Hei215/TimeAlbum/releases/download/v2.0.0-b28/TimeAlbum-2.0.0-b28-unsigned.ipa";
-var DOWNLOAD_SOURCE = "https://github.com/Hei215/TimeAlbum/releases/download/v2.0.0-b28/TimeAlbum-2.0.0-b28-source.zip";
-
-(function(){
-  var a = document.getElementById("dl-primary");
-  var b = document.getElementById("dl-source");
-  if (DOWNLOAD_IPA) { a.href = DOWNLOAD_IPA; } else { a.style.opacity = ".5"; }
-  if (DOWNLOAD_SOURCE) { b.href = DOWNLOAD_SOURCE; } else { b.style.opacity = ".5"; }
-})();
-
 /* 图标小动画：滚到眼前播一次，播完停住 */
 (function(){
   var css = document.createElement('style');
