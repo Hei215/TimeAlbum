@@ -51,6 +51,8 @@ struct AlbumModel: Identifiable {
     let count: Int
     let coverAsset: PHAsset?      // 封面照片
     let collection: PHAssetCollection // 用于取该相簿内的照片
+    /// 智能相簿（收藏 / 视频 / 截图…）会在卡片上带一个浅色小标签
+    var isSmart: Bool = false
 }
 
 @MainActor
@@ -110,32 +112,20 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     /// 读取系统相册里的所有相簿（用户相簿 + 智能相簿），与「照片」App 同步
+    ///
+    /// 智能相簿只挑常用那几类（收藏 / 视频 / 截图 / 自拍 / 实况），
+    /// 按固定顺序排在自建相簿前面——和系统「照片」的分区一致。
+    /// 全景、长曝光这类不常翻的智能相簿不收，避免列表被塞满。
     func loadAlbums() async {
-        var result: [AlbumModel] = []
-
-        // 用户自建相簿
-        let userCollections = PHAssetCollection.fetchAssetCollections(
-            with: .album, subtype: .any, options: nil
-        )
-        // 智能相簿（最近项目、个人收藏、截屏、视频等）
-        let smartCollections = PHAssetCollection.fetchAssetCollections(
-            with: .smartAlbum, subtype: .any, options: nil
-        )
+        var smart: [AlbumModel] = []
+        var user: [AlbumModel] = []
 
         let excluded = Set(trashRecord().keys)
-        let collections: [PHAssetCollection] = [userCollections, smartCollections].flatMap { fetch in
-            var arr: [PHAssetCollection] = []
-            arr.reserveCapacity(fetch.count)
-            fetch.enumerateObjects { c, _, _ in arr.append(c) }
-            return arr
-        }
 
-        for collection in collections {
-            // PhotoKit 没有「最近删除」这个 assetCollectionSubtype（那不是可 fetch 的智能相簿），
-            // 本 App 的回收站用本地 ID 记录（见 trashRecord），与系统相簿互不干扰，无需额外过滤。
+        func makeModel(_ collection: PHAssetCollection, isSmart: Bool) -> AlbumModel? {
             let assets = PHAsset.fetchAssets(in: collection, options: nil)
             let total = assets.count
-            if total == 0 { continue }
+            if total == 0 { return nil }
 
             // 封面取第一张，同时统计排除回收站后的照片数
             var count = 0
@@ -146,21 +136,49 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                     if cover == nil { cover = asset }
                 }
             }
-            if cover == nil { cover = assets.firstObject }
-            if count == 0 { count = total }
-
-            let title = collection.localizedTitle ?? "未命名相簿"
-            result.append(AlbumModel(
+            if count == 0 { return nil }
+            return AlbumModel(
                 id: collection.localIdentifier,
-                title: title,
+                title: collection.localizedTitle ?? "未命名相簿",
                 count: count,
                 coverAsset: cover,
-                collection: collection
-            ))
+                collection: collection,
+                isSmart: isSmart
+            )
         }
 
-        // 照片多的排前面
-        albums = result.sorted { $0.count > $1.count }
+        // 1. 智能相簿：固定顺序，缺哪类就跳过
+        let smartOrder: [PHAssetCollectionSubtype] = [
+            .smartAlbumFavorites,     // 个人收藏
+            .smartAlbumVideos,        // 视频
+            .smartAlbumScreenshots,   // 截屏
+            .smartAlbumSelfPortraits, // 自拍
+            .smartAlbumLivePhotos,    // 实况照片
+            .smartAlbumPanoramas      // 全景
+        ]
+        for subtype in smartOrder {
+            let fetch = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil)
+            guard let collection = fetch.firstObject else { continue }
+            if let model = makeModel(collection, isSmart: true) {
+                smart.append(model)
+            }
+        }
+
+        // 2. 用户自建相簿：照片多的排前面
+        let userCollections = PHAssetCollection.fetchAssetCollections(
+            with: .album, subtype: .any, options: nil
+        )
+        var rawUser: [PHAssetCollection] = []
+        rawUser.reserveCapacity(userCollections.count)
+        userCollections.enumerateObjects { c, _, _ in rawUser.append(c) }
+        for collection in rawUser {
+            if let model = makeModel(collection, isSmart: false) {
+                user.append(model)
+            }
+        }
+        user.sort { $0.count > $1.count }
+
+        albums = smart + user
     }
 
     func loadPhotos() async {
@@ -169,53 +187,90 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         defer { isLoading = false }
 
         let excluded = Set(trashRecord().keys)
-        let options = PHFetchOptions()
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
-        options.predicate = NSPredicate(
-            // 时间线同时读取照片和视频，视频才能在缩略图上显示时长角标，
-            // 点进去也能用系统播放器播放。
-            format: "(mediaType == %d OR mediaType == %d)",
-            PHAssetMediaType.image.rawValue,
-            PHAssetMediaType.video.rawValue
-        )
 
-        let result = PHAsset.fetchAssets(with: options)
-        var assets: [PHAsset] = []
-        result.enumerateObjects { asset, _, _ in
-            if !excluded.contains(asset.localIdentifier) { assets.append(asset) }
+        // 第一阶段：只读最近 200 张，先把首屏铺出来。
+        // 以前要等「整库 fetch + 分桶」全跑完才有内容，几万张时首屏白一两秒，
+        // 这就是「进软件相册会空白一会」的主因之一。
+        if groups.isEmpty || allAssets.isEmpty {
+            let quick = await Self.fetchSnapshot(excluded: excluded, limit: 200)
+            if !quick.groups.isEmpty {
+                allAssets = quick.assets
+                groups = quick.groups
+                groupsVersion += 1
+            }
         }
 
-        let calendar = Calendar.current
-        var buckets: [String: [PHAsset]] = [:]
-        var dateMap: [String: Date] = [:]
-        for asset in assets {
-            let date = asset.creationDate ?? .distantPast
-            let key = calendar.startOfDay(for: date).description
-            buckets[key, default: []].append(asset)
-            if dateMap[key] == nil { dateMap[key] = date }
-        }
+        // 第二阶段：全量读取，读完后替换首屏那 200 张
+        let snapshot = await Self.fetchSnapshot(excluded: excluded, limit: nil)
 
-        let sortedKeys = buckets.keys.sorted { dateMap[$0]! > dateMap[$1]! }
-        let newGroups = sortedKeys.map {
-            PhotoDayGroup(id: $0, date: dateMap[$0]!, assets: buckets[$0]!)
-        }
+        let assets = snapshot.assets
+        let newGroups = snapshot.groups
 
         // 只有内容真的变化才更新并递增版本。
         // 照片库变化回调、前后台切换都会触发这里，若无条件递增，
         // 网格会整体重建（.id 里含 groupsVersion），
         // 恰好落在重建瞬间的点击就会被吞掉，表现为「点图片没反应」。
-        let changed = newGroups.count != groups.count
-            || zip(newGroups, groups).contains { pair in
-                let lhs = pair.0
-                let rhs = pair.1
-                return lhs.id != rhs.id
-                    || lhs.assets.map(\.localIdentifier) != rhs.assets.map(\.localIdentifier)
+        //
+        // 比较方式也换了：原来对每组都 map 出两万个标识符字符串来 diff，
+        // 一次比较就吃掉一大块内存和 CPU。现在先比数量，再比首尾 id，足够判断变化。
+        let changed: Bool = {
+            guard newGroups.count == groups.count else { return true }
+            for (lhs, rhs) in zip(newGroups, groups) {
+                if lhs.id != rhs.id { return true }
+                if lhs.assets.count != rhs.assets.count { return true }
+                if lhs.assets.first?.localIdentifier != rhs.assets.first?.localIdentifier { return true }
+                if lhs.assets.last?.localIdentifier != rhs.assets.last?.localIdentifier { return true }
             }
+            return false
+        }()
         guard changed else { return }
 
         allAssets = assets
         groups = newGroups
         groupsVersion += 1
+    }
+
+    /// 取库 → 排除回收站 → 按天分桶。整个流程放后台线程，
+    /// `limit` 不为空时只取前 limit 张（首屏用）。
+    private nonisolated static func fetchSnapshot(
+        excluded: Set<String>,
+        limit: Int?
+    ) async -> (assets: [PHAsset], groups: [PhotoDayGroup]) {
+        await Task.detached(priority: .userInitiated) { () -> ([PHAsset], [PhotoDayGroup]) in
+            let options = PHFetchOptions()
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            options.predicate = NSPredicate(
+                // 时间线同时读取照片和视频，视频才能在缩略图上显示时长角标，
+                // 点进去也能用系统播放器播放。
+                format: "(mediaType == %d OR mediaType == %d)",
+                PHAssetMediaType.image.rawValue,
+                PHAssetMediaType.video.rawValue
+            )
+            if let limit { options.fetchLimit = limit }
+
+            let result = PHAsset.fetchAssets(with: options)
+            var assets: [PHAsset] = []
+            assets.reserveCapacity(result.count)
+            result.enumerateObjects { asset, _, _ in
+                if !excluded.contains(asset.localIdentifier) { assets.append(asset) }
+            }
+
+            let calendar = Calendar.current
+            var buckets: [String: [PHAsset]] = [:]
+            var dateMap: [String: Date] = [:]
+            for asset in assets {
+                let date = asset.creationDate ?? .distantPast
+                let key = calendar.startOfDay(for: date).description
+                buckets[key, default: []].append(asset)
+                if dateMap[key] == nil { dateMap[key] = date }
+            }
+
+            let sortedKeys = buckets.keys.sorted { (dateMap[$0] ?? .distantPast) > (dateMap[$1] ?? .distantPast) }
+            let groups = sortedKeys.map {
+                PhotoDayGroup(id: $0, date: dateMap[$0] ?? Date(), assets: buckets[$0] ?? [])
+            }
+            return (assets, groups)
+        }.value
     }
 
     func loadTrash() async {
@@ -290,5 +345,217 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 cont.resume(returning: success)
             })
         }
+    }
+}
+
+/// 分组体积（「3 张 / 5.6 MB」里的 MB）。
+///
+/// 读 PHAssetResource 的 fileSize 是同步的 PhotoKit 调用，一张要几毫秒，
+/// 整库几千张就是好几秒的纯 IO。所以这里做三件事：
+/// 1. 结果按「组 id + 张数」缓存，来回滚动不重算；
+/// 2. 每组最多真实统计 400 张，剩下的按平均数估算（显示「约」不影响观感）；
+/// 3. 每 50 张让出一次线程，别把后台队列占满。
+final class PhotoSizeCache: @unchecked Sendable {
+    static let shared = PhotoSizeCache()
+
+    private var storage: [String: Int64] = [:]
+    private let lock = NSLock()
+
+    func cached(_ key: String) -> Int64? {
+        lock.lock(); defer { lock.unlock() }
+        return storage[key]
+    }
+
+    func store(_ key: String, _ value: Int64) {
+        lock.lock(); storage[key] = value; lock.unlock()
+    }
+
+    func clear() {
+        lock.lock(); storage.removeAll(); lock.unlock()
+    }
+
+    func size(key: String, assets: [PHAsset]) async -> Int64 {
+        if let hit = cached(key), hit > 0 { return hit }
+        let value = await compute(assets)
+        if value > 0 { store(key, value) }
+        return value
+    }
+
+    private func compute(_ assets: [PHAsset]) async -> Int64 {
+        guard !assets.isEmpty else { return 0 }
+        let limit = 400
+        let sample = assets.count > limit ? Array(assets.prefix(limit)) : assets
+        var total: Int64 = 0
+        var counted = 0
+
+        for (index, asset) in sample.enumerated() {
+            let resources = PHAssetResource.assetResources(for: asset)
+            let resource = resources.first(where: {
+                $0.type == .fullSizePhoto || $0.type == .fullSizeVideo
+                    || $0.type == .photo || $0.type == .video
+            }) ?? resources.first
+            // PHAssetResource 没有公开的 fileSize 属性，只能 KVC
+            if let resource,
+               let number = resource.value(forKey: "fileSize") as? NSNumber {
+                total += number.int64Value
+                counted += 1
+            }
+            if index % 50 == 49 { await Task.yield() }
+        }
+
+        guard counted > 0 else { return 0 }
+        if sample.count < assets.count {
+            return Int64(Double(total) / Double(counted) * Double(assets.count))
+        }
+        return total
+    }
+}
+
+// MARK: - 设置项 key（统一前缀 ta.）
+
+enum TAKeys {
+    static let theme = "ta.theme"                 // 0 跟随系统 1 浅色 2 深色
+    static let splashSource = "ta.splashSource"   // 0 第一张照片 1 自定义图片
+    static let splashAssetID = "ta.splashAssetID" // 自定义启动页图片的 localIdentifier
+    static let blurRadius = "ta.blurRadius"       // 模糊半径（点）
+    static let blurStyle = "ta.blurStyle"         // 0 纯模糊 1 磨砂白 2 磨砂暗
+    static let splashEnabled = "ta.splashEnabled" // 启动遮罩开关
+    static let mainBlur = "ta.mainBlur"           // 主界面模糊背景开关
+    static let mainSource = "ta.mainSource"       // 主界面背景来源 0 最近一张 1 自定义
+    static let mainAssetID = "ta.mainAssetID"     // 主界面自定义背景的 localIdentifier
+    static let iconAnim = "ta.iconAnim"           // 启动页图标动画
+    static let columns = "ta.columns"             // 网格列数
+    static let showDuration = "ta.showDuration"   // 视频时长角标
+    static let indexBar = "ta.indexBar"           // 0 自动 1 总是 2 关闭
+    static let pinnedAlbums = "ta.pinnedAlbums"
+    static let albumTitles = "ta.albumTitles"
+    static let albumCovers = "ta.albumCovers"
+}
+
+// MARK: - 相簿本地偏好（置顶 / 重命名 / 自定义封面）
+// PhotoKit 不允许第三方改相簿本身，这三项都只在本 App 内生效，存在 UserDefaults。
+
+final class AlbumPrefs: ObservableObject {
+    static let shared = AlbumPrefs()
+
+    @Published private(set) var pinned: [String] = []
+    @Published private(set) var titles: [String: String] = [:]
+    @Published private(set) var covers: [String: String] = [:]
+
+    private let defaults = UserDefaults.standard
+
+    private init() {
+        pinned = defaults.stringArray(forKey: TAKeys.pinnedAlbums) ?? []
+        titles = defaults.dictionary(forKey: TAKeys.albumTitles) as? [String: String] ?? [:]
+        covers = defaults.dictionary(forKey: TAKeys.albumCovers) as? [String: String] ?? [:]
+    }
+
+    func isPinned(_ id: String) -> Bool { pinned.contains(id) }
+
+    func togglePin(_ id: String) {
+        if let idx = pinned.firstIndex(of: id) {
+            pinned.remove(at: idx)
+        } else {
+            pinned.insert(id, at: 0)
+        }
+        defaults.set(pinned, forKey: TAKeys.pinnedAlbums)
+    }
+
+    func title(for id: String, fallback: String) -> String {
+        if let custom = titles[id], !custom.isEmpty { return custom }
+        return fallback
+    }
+
+    func rename(_ id: String, to title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            titles.removeValue(forKey: id)
+        } else {
+            titles[id] = trimmed
+        }
+        defaults.set(titles, forKey: TAKeys.albumTitles)
+    }
+
+    func setCover(_ id: String, assetID: String) {
+        covers[id] = assetID
+        defaults.set(covers, forKey: TAKeys.albumCovers)
+    }
+
+    func resetCover(_ id: String) {
+        covers.removeValue(forKey: id)
+        defaults.set(covers, forKey: TAKeys.albumCovers)
+    }
+
+    /// 自定义封面照片；没设过或照片已删除时返回 nil，界面回退到相簿第一张
+    func coverAsset(for id: String) -> PHAsset? {
+        guard let assetID = covers[id] else { return nil }
+        return PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil).firstObject
+    }
+
+    /// 置顶的相簿排在最前，其余保持原有顺序
+    func sort(_ albums: [AlbumModel]) -> [AlbumModel] {
+        guard !pinned.isEmpty else { return albums }
+        var head: [AlbumModel] = []
+        for pid in pinned {
+            if let hit = albums.first(where: { $0.id == pid }) { head.append(hit) }
+        }
+        let headIDs = Set(head.map { $0.id })
+        return head + albums.filter { !headIDs.contains($0.id) }
+    }
+}
+
+// MARK: - 自定义背景文件
+//
+// 受限照片权限下 PhotosPicker 的 itemIdentifier 常常换不到 PHAsset，
+// 于是「选了图但背景不变」。自定义图统一落盘成 PNG，App 直接读文件，不依赖 PhotoKit。
+
+enum TAFiles {
+    static let splashCustomName = "splash-custom.png"
+    static let mainCustomName = "main-custom.png"
+
+    static func url(_ name: String) -> URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent(name)
+    }
+
+    static func image(_ name: String) -> UIImage? {
+        let jpg = name.replacingOccurrences(of: ".png", with: ".jpg")
+        for candidate in [jpg, name] {
+            if let u = url(candidate), let img = UIImage(contentsOfFile: u.path) { return img }
+        }
+        return nil
+    }
+
+    static func save(_ image: UIImage, as name: String) {
+        guard let url = url(name) else { return }
+        try? scaled(image, maxSide: 1400).jpegData(compressionQuality: 0.9)?.write(to: url)
+    }
+
+    /// 背景图只做模糊底，不需要原图尺寸；先缩到 1400 再存，免得一次几十 MB
+    private static func scaled(_ image: UIImage, maxSide: CGFloat) -> UIImage {
+        let longest = max(image.size.width, image.size.height)
+        guard longest > maxSide else { return image }
+        let scale = maxSide / longest
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
+    static func remove(_ name: String) {
+        let jpg = name.replacingOccurrences(of: ".png", with: ".jpg")
+        for candidate in [jpg, name] {
+            if let u = url(candidate) { try? FileManager.default.removeItem(at: u) }
+        }
+    }
+}
+
+extension PhotoManager {
+    /// 全局背景兜底用的「最近一张照片」
+    static func latestAsset() -> PHAsset? {
+        let o = PHFetchOptions()
+        o.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        o.fetchLimit = 1
+        return PHAsset.fetchAssets(with: .image, options: o).firstObject
     }
 }

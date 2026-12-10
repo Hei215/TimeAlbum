@@ -24,10 +24,18 @@ struct PhotoDetailView: View {
     @State private var errorMessage: String?
     @State private var toastText: String?
     @State private var showEditor = false
+    @State private var showAddToAlbum = false
     /// 信息面板请求由根视图呈现，避免继承大图的缩放转场。
     @Binding var infoRequest: PhotoInfoRequest?
     /// 反地理编码得到的地名（对应截图里顶部胶囊的第一行）
     @State private var placeName: String = "未记录位置"
+
+    /// 下拉时的轻微跟手位移：只做手感反馈，最多 28pt。
+    /// 真正「退出」这一下交给系统的 zoom 转场（图从大图位置缩回缩略图）。
+    /// 以前是自己把图滑出屏幕、再用 disablesAnimations 去 pop —— 那个
+    /// transaction 关不掉 NavigationStack 的 zoom 转场，两套动画叠在一起，
+    /// 系统缩回的是「已经空了的一页」，于是先白屏、再飞一张白卡片，才是那一抽。
+    @State private var dragOffset: CGFloat = 0
 
     // 收藏列表：@AppStorage 不支持 [String]/Set，改用 UserDefaults 手动持久化
     @State private var favoriteIDs: Set<String> = []
@@ -51,8 +59,10 @@ struct PhotoDetailView: View {
 
     var body: some View {
         ZStack {
-            // 跟随系统深浅色：之前写死白色，暗色模式下转场会闪一下大白屏
-            Color(uiColor: .systemBackground).ignoresSafeArea()
+            // 跟随系统深浅色。这里必须始终不透明：NavigationStack push 之后
+            // 下面那页不参与绘制，背景一旦透明，露出来的是窗口白底 —— 那就是白闪。
+            Color(uiColor: .systemBackground)
+                .ignoresSafeArea()
 
             if assets.isEmpty {
                 VStack(spacing: 16) {
@@ -63,7 +73,7 @@ struct PhotoDetailView: View {
                 VStack(spacing: 0) {
                     // 顶部
                     HStack(spacing: 12) {
-                        roundButton(system: "chevron.left") { dismiss() }
+                        roundButton(system: "chevron.left", size: 44) { dismiss() }
                         VStack(spacing: 2) {
                             Text(locationTitle).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                             Text(dateSubtitle).font(.system(size: 11)).foregroundStyle(.secondary)
@@ -73,11 +83,12 @@ struct PhotoDetailView: View {
                         .padding(.horizontal, 12)
                         .liquidGlass(Capsule(), interactive: true)
                         Menu {
+                            Button("加入相簿") { showAddToAlbum = true }
                             Button("分享") { shareCurrent() }
                             Button("在系统照片中编辑") { openInPhotos() }
                             Button("删除", role: .destructive) { showDeleteConfirm = true }
                         } label: {
-                            roundButton(system: "ellipsis") {}
+                            roundButton(system: "ellipsis", size: 44) {}
                         }
                     }
                     .padding(.horizontal, 16)
@@ -86,22 +97,11 @@ struct PhotoDetailView: View {
                     // 原生分页滚动：手指按下即跟手，到当天最后一张可继续翻到下一天。
                     PhotoPagerView(assets: assets, currentIndex: $currentIndex)
                         .frame(maxHeight: .infinity)
-                    // 上滑分享 / 下滑关闭：和系统照片一致。
-                    // 只有竖直位移明显大于水平位移才触发，不会和左右翻页抢手势。
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 50)
-                            .onEnded { value in
-                                let dy = value.translation.height
-                                let dx = value.translation.width
-                                guard abs(dy) > abs(dx) else { return }
-                                if dy > 100 {
-                                    dismiss()
-                                } else if dy < -80 {
-                                    shareCurrent()
-                                }
-                            }
-                    )
-
+                        // 下拉只做一点点跟手（≤28pt），松手后交给系统 zoom 缩回缩略图；
+                        // 自己把图滑出屏幕再 pop，会和系统转场抢时间轴，那才是「抽」。
+                        .offset(y: dragOffset)
+                        .simultaneousGesture(dismissDragGesture)
+                    
                     // 缩略图胶片条
                     //
                     // 这里以前用的是 HStack —— 非懒加载。相册里有 2 万张照片时，
@@ -136,7 +136,7 @@ struct PhotoDetailView: View {
                     .frame(height: 52)
 
                     // 底部工具栏：分享圆钮 + 胶囊（收藏 / 信息 / 调整）+ 删除圆钮
-                    HStack(spacing: 16) {
+                    HStack(spacing: 12) {
                         roundButton(system: "square.and.arrow.up") { shareCurrent() }
                         HStack(spacing: 4) {
                             pillButton(system: isFavorite ? "heart.fill" : "heart",
@@ -148,6 +148,7 @@ struct PhotoDetailView: View {
                                 }
                             }
                             // 视频没有照片编辑入口，隐藏「调整」避免传出空白页
+                            pillButton(system: "folder.badge.plus") { showAddToAlbum = true }
                             if currentAsset?.mediaType != .video {
                                 pillButton(system: "slider.horizontal.3") { showEditor = true }
                             }
@@ -156,9 +157,11 @@ struct PhotoDetailView: View {
                         .liquidGlass(Capsule(), interactive: true)
                         roundButton(system: "trash", tint: .red) { showDeleteConfirm = true }
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                    .padding(.bottom, 12)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 8)
+                    // 大图页已经把「相册 / 相簿 / 回收站」底栏收掉了，这条路本来就该贴到最底，
+                    // 所以只留安全区 + 一点点呼吸，不再额外空出一截。
+                    .padding(.bottom, 4)
                 }
             }
 
@@ -176,6 +179,7 @@ struct PhotoDetailView: View {
             }
         }
         // 原生缩放转场：进入时从点中的缩略图放大到全屏，退出时缩回原位
+        // 退出这一下完全交给系统，不要在这里再叠自绘动画。
         // 必须挂在页面根视图上，挂到内部子视图（如 TabView）系统不会识别
         .navigationTransition(.zoom(sourceID: zoomSourceID, in: namespace))
         // 翻页后把转场目标切到当前这张，退出时缩回当前缩略图而非最初点的那张
@@ -195,6 +199,8 @@ struct PhotoDetailView: View {
         }
         // 页面自带顶部栏，隐藏系统导航栏避免双层
         .toolbar(.hidden, for: .navigationBar)
+        // 导航栏藏了、返回按钮也藏了，系统会连带关掉边缘左滑返回，这里放开
+        .enableSwipeBack()
         // 看图时隐藏系统标签栏（iOS 26 的 TabView 不会像 UIKit 那样自动隐藏）
         .toolbar(.hidden, for: .tabBar)
         .onAppear {
@@ -202,6 +208,9 @@ struct PhotoDetailView: View {
             updatePlaceName()
         }
         .sheet(isPresented: $showShare) { ShareSheet(activityItems: shareItems) }
+        .sheet(isPresented: $showAddToAlbum) {
+            AddToAlbumSheet(assets: currentAsset.map { [$0] } ?? [])
+        }
         .fullScreenCover(isPresented: $showEditor) {
             if let asset = currentAsset {
                 PhotoEditorView(asset: asset) { edited in
@@ -228,6 +237,40 @@ struct PhotoDetailView: View {
     private var currentAsset: PHAsset? {
         guard currentIndex < assets.count else { return nil }
         return assets[currentIndex]
+    }
+
+    /// 下拉手势：只负责「判定要不要退出」，不做位移动画。
+    /// 给一点点跟手反馈（最多 28pt，松手前就归零），真正的缩回缩略图由系统
+    /// zoom 转场完成 —— 这样全程只有一条时间轴，不会再有白屏 + 抽一下。
+    /// 上滑 = 分享。只接管明显的竖直手势，横向仍交给分页器。
+    private var dismissDragGesture: some Gesture {
+        DragGesture(minimumDistance: 10)
+            .onChanged { value in
+                let dy = value.translation.height
+                let dx = value.translation.width
+                guard abs(dy) > abs(dx) * 1.2, dy > 0 else { return }
+                // 阻尼跟手，最多 28pt；越拖越沉，手感像有橡皮筋
+                dragOffset = min(28, dy * 0.22)
+            }
+            .onEnded { value in
+                let dy = value.translation.height
+                let dx = value.translation.width
+                guard abs(dy) > abs(dx) else {
+                    dragOffset = 0
+                    return
+                }
+                if dy < -80 {
+                    dragOffset = 0
+                    shareCurrent()
+                } else if dy > 90 || value.predictedEndTranslation.height > 380 {
+                    // 归零再 pop：系统抓的是「当前这一帧」的快照，
+                    // 带着 28pt 位移去缩回会看到一下跳变。
+                    dragOffset = 0
+                    dismiss()
+                } else {
+                    withAnimation(.easeOut(duration: 0.18)) { dragOffset = 0 }
+                }
+            }
     }
 
     private var isFavorite: Bool {
@@ -277,12 +320,12 @@ struct PhotoDetailView: View {
         }
     }
 
-    private func roundButton(system: String, tint: Color = .primary,
+    private func roundButton(system: String, tint: Color = .primary, size: CGFloat = 52,
                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: system).font(.system(size: 17, weight: .medium))
+            Image(systemName: system).font(.system(size: size >= 50 ? 20 : 17, weight: .medium))
                 .foregroundStyle(tint)
-                .frame(width: 44, height: 44)
+                .frame(width: size, height: size)
                 .liquidGlass(Circle(), interactive: true)
         }
         .buttonStyle(.plain)
@@ -291,9 +334,9 @@ struct PhotoDetailView: View {
     private func pillButton(system: String, tint: Color = .primary,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: system).font(.system(size: 19))
+            Image(systemName: system).font(.system(size: 22))
                 .foregroundStyle(tint)
-                .frame(width: 48, height: 40)
+                .frame(width: 48, height: 48)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -930,8 +973,10 @@ struct PhotoPagerView: UIViewControllerRepresentable {
 enum LargeImageCache {
     static let shared: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 4
-        cache.totalCostLimit = 96 * 1024 * 1024
+        // 一张 2200px 的大图解码后约 19MB。3 张 + 64MB 上限，
+        // 给「上一张 / 当前 / 下一张」留够余量，又不会把进程内存顶到被系统杀掉。
+        cache.countLimit = 3
+        cache.totalCostLimit = 64 * 1024 * 1024
         return cache
     }()
 
@@ -961,7 +1006,7 @@ enum LargeImageCache {
             options.deliveryMode = .opportunistic
             options.resizeMode = .fast
             PHImageManager.default().requestImage(
-                for: asset, targetSize: CGSize(width: 2600, height: 2600),
+                for: asset, targetSize: CGSize(width: 2200, height: 2200),
                 contentMode: .aspectFit, options: options
             ) { img, info in
                 guard let img else { return }
@@ -1091,8 +1136,9 @@ struct ZoomablePhotoView: View {
             options.isNetworkAccessAllowed = true
             options.deliveryMode = .highQualityFormat
             options.resizeMode = .fast
-            // 大图不必取原始全尺寸：按屏幕 3 倍采样足够清晰，且不会撑爆内存
-            let target = CGSize(width: 2600, height: 2600)
+            // 大图不必取原始全尺寸：iPhone 17 Pro 屏宽才 1206px，
+            // 2200px 已经能撑到放大 2 倍看细节，比 2600px 少 30% 解码内存。
+            let target = CGSize(width: 2200, height: 2200)
             PHImageManager.default().requestImage(
                 for: asset, targetSize: target,
                 contentMode: .aspectFit, options: options

@@ -108,7 +108,80 @@ struct CircleGlassButton: View {
                         .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
                 }
                 .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                // 明确命中区域：圆外透明区域不抢手势，圆内一定能点到
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 恢复「左滑返回」
+//
+// 系统的边缘左滑返回是 UINavigationController 的 interactivePopGestureRecognizer，
+// 它只在存在返回按钮时才启用。我们用 `.toolbar(.hidden, for: .navigationBar)` +
+// `.navigationBarBackButtonHidden(true)` 换成了自绘顶栏，返回按钮一藏，
+// 系统就把这个手势也一起关了 —— 所以详情页怎么划都回不去。
+//
+// 这里挂一个零尺寸的桥接控制器：把 gesture 重新打开，并把 delegate 换成本身
+// （原来的 delegate 会因为找不到返回按钮而返回 false）。根页面没有上一页时返回 false，
+// 避免在首页边缘左滑把整屏拖歪。
+struct SwipeBackEnabler: UIViewControllerRepresentable {
+    var enabled: Bool = true
+
+    func makeUIViewController(context: Context) -> Controller {
+        Controller(enabled: enabled)
+    }
+
+    func updateUIViewController(_ vc: Controller, context: Context) {
+        vc.enabled = enabled
+        vc.apply()
+    }
+
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        var enabled: Bool
+
+        init(enabled: Bool) {
+            self.enabled = enabled
+            super.init(nibName: nil, bundle: nil)
+            view.isUserInteractionEnabled = false
+            view.backgroundColor = .clear
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            apply()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            apply()
+        }
+
+        func apply() {
+            guard let nav = navigationController else { return }
+            guard let gesture = nav.interactivePopGestureRecognizer else { return }
+            gesture.delegate = self
+            gesture.isEnabled = enabled
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard enabled, let nav = navigationController else { return false }
+            // 只有栈里还有上一页才允许返回；转场进行中也不接管
+            return nav.viewControllers.count > 1 && nav.transitionCoordinator == nil
+        }
+    }
+}
+
+extension View {
+    /// 挂在「隐藏了导航栏 / 隐藏了返回按钮」的页面上，恢复边缘左滑返回。
+    func enableSwipeBack(enabled: Bool = true) -> some View {
+        background {
+            SwipeBackEnabler(enabled: enabled)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+        }
     }
 }
