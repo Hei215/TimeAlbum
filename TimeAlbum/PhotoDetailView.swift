@@ -25,6 +25,8 @@ struct PhotoDetailView: View {
     @State private var toastText: String?
     @State private var showEditor = false
     @State private var showAddToAlbum = false
+    /// 点一下图片 → 藏起顶栏、胶片条和底部工具栏，只留照片；再点一下回来
+    @State private var chromeVisible = true
     /// 信息面板请求由根视图呈现，避免继承大图的缩放转场。
     @Binding var infoRequest: PhotoInfoRequest?
     /// 反地理编码得到的地名（对应截图里顶部胶囊的第一行）
@@ -61,8 +63,11 @@ struct PhotoDetailView: View {
         ZStack {
             // 跟随系统深浅色。这里必须始终不透明：NavigationStack push 之后
             // 下面那页不参与绘制，背景一旦透明，露出来的是窗口白底 —— 那就是白闪。
-            Color(uiColor: .systemBackground)
+            // 沉浸模式（点一下图）时背景压成纯黑，照片像浮在黑底上；
+            // 恢复工具栏时再淡回系统底色
+            (chromeVisible ? Color(uiColor: .systemBackground) : Color.black)
                 .ignoresSafeArea()
+                .animation(.easeInOut(duration: 0.22), value: chromeVisible)
 
             if assets.isEmpty {
                 VStack(spacing: 16) {
@@ -93,9 +98,13 @@ struct PhotoDetailView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
+                    .opacity(chromeVisible ? 1 : 0)
+                    .allowsHitTesting(chromeVisible)
 
                     // 原生分页滚动：手指按下即跟手，到当天最后一张可继续翻到下一天。
-                    PhotoPagerView(assets: assets, currentIndex: $currentIndex)
+                    PhotoPagerView(assets: assets, currentIndex: $currentIndex) {
+                        withAnimation(.easeInOut(duration: 0.22)) { chromeVisible.toggle() }
+                    }
                         .frame(maxHeight: .infinity)
                         // 下拉只做一点点跟手（≤28pt），松手后交给系统 zoom 缩回缩略图；
                         // 自己把图滑出屏幕再 pop，会和系统转场抢时间轴，那才是「抽」。
@@ -134,6 +143,8 @@ struct PhotoDetailView: View {
                         }
                     }
                     .frame(height: 52)
+                    .opacity(chromeVisible ? 1 : 0)
+                    .allowsHitTesting(chromeVisible)
 
                     // 底部工具栏：分享圆钮 + 胶囊（收藏 / 信息 / 调整）+ 删除圆钮
                     HStack(spacing: 12) {
@@ -159,6 +170,8 @@ struct PhotoDetailView: View {
                     }
                     .padding(.horizontal, 18)
                     .padding(.top, 8)
+                    .opacity(chromeVisible ? 1 : 0)
+                    .allowsHitTesting(chromeVisible)
                     // 大图页已经把「相册 / 相簿 / 回收站」底栏收掉了，这条路本来就该贴到最底，
                     // 所以只留安全区 + 一点点呼吸，不再额外空出一截。
                     .padding(.bottom, 4)
@@ -275,7 +288,7 @@ struct PhotoDetailView: View {
 
     private var isFavorite: Bool {
         guard let a = currentAsset else { return false }
-        return favoriteIDs.contains(a.localIdentifier)
+        return a.isFavorite || favoriteIDs.contains(a.localIdentifier)
     }
 
     private var locationTitle: String {
@@ -396,16 +409,33 @@ struct PhotoDetailView: View {
         }
     }
 
+    /// 收藏直接写进系统「照片」的收藏集合：
+    /// 这里收藏 → 系统相册里也是收藏；在系统相册里取消 → App 这边角标同步消失。
     private func toggleFavorite() {
         guard let a = currentAsset else { return }
         let id = a.localIdentifier
-        if favoriteIDs.contains(id) {
-            favoriteIDs.remove(id); toast("已取消收藏")
-        } else {
-            favoriteIDs.insert(id); toast("已收藏")
+        let target = !isFavorite
+
+        PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest(for: a).isFavorite = target
+        } completionHandler: { success, _ in
+            DispatchQueue.main.async {
+                guard success else {
+                    toast("操作失败，请检查相册权限")
+                    return
+                }
+                if target { favoriteIDs.insert(id) } else { favoriteIDs.remove(id) }
+                // 本地那份只是兜底缓存，真正的状态以系统为准
+                FavoritesStore.save(favoriteIDs)
+                // 拿回最新的 PHAsset，让按钮状态立刻翻转，不用退出重进
+                if let fresh = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
+                   let index = assets.firstIndex(where: { $0.localIdentifier == id }) {
+                    assets[index] = fresh
+                }
+                NotificationCenter.default.post(name: .favoritesChanged, object: nil)
+                toast(target ? "已收藏" : "已取消收藏")
+            }
         }
-        FavoritesStore.save(favoriteIDs)
-        NotificationCenter.default.post(name: .favoritesChanged, object: nil)
     }
 
     private func deleteCurrent() {
@@ -879,6 +909,8 @@ struct FilmThumb: View {
 struct PhotoPagerView: UIViewControllerRepresentable {
     let assets: [PHAsset]
     @Binding var currentIndex: Int
+    /// 单击图片：切换沉浸模式（藏 / 显顶栏与工具栏）
+    var onTap: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -890,6 +922,10 @@ struct PhotoPagerView: UIViewControllerRepresentable {
         )
         page.dataSource = context.coordinator
         page.delegate = context.coordinator
+        // 沉浸模式下背景要变黑，翻页容器自己的白底必须先透明，否则照片上下会露出白条。
+        // UIPageViewController 内部还套着一层 UIScrollView，它也是白的，得一起清掉
+        page.view.backgroundColor = .clear
+        Self.clearBackgrounds(in: page.view)
         let index = max(0, min(currentIndex, assets.count - 1))
         context.coordinator.displayedIndex = index
         if let controller = context.coordinator.controller(at: index, parent: self) {
@@ -898,7 +934,18 @@ struct PhotoPagerView: UIViewControllerRepresentable {
         return page
     }
 
+    /// 把容器的白色底一层层清掉（UIPageViewController → UIScrollView → 子视图）
+    static func clearBackgrounds(in view: UIView) {
+        view.backgroundColor = .clear
+        for sub in view.subviews {
+            clearBackgrounds(in: sub)
+        }
+    }
+
     func updateUIViewController(_ page: UIPageViewController, context: Context) {
+        // 内层 UIScrollView 是翻页时才创建的，make 阶段还没它，这里每次更新都再清一遍
+        Self.clearBackgrounds(in: page.view)
+        context.coordinator.controllers.values.forEach { Self.clearBackgrounds(in: $0.view) }
         let coordinator = context.coordinator
         coordinator.parent = self
         let ids = assets.map { $0.localIdentifier }
@@ -935,8 +982,9 @@ struct PhotoPagerView: UIViewControllerRepresentable {
             guard parent.assets.indices.contains(index) else { return nil }
             if let cached = controllers[index] { return cached }
             let hosting = UIHostingController(
-                rootView: PhotoPageView(asset: parent.assets[index])
+                rootView: PhotoPageView(asset: parent.assets[index], onTap: parent.onTap)
             )
+            hosting.view.backgroundColor = .clear
             hosting.view.backgroundColor = .systemBackground
             hosting.view.tag = index
             controllers[index] = hosting
@@ -1021,12 +1069,13 @@ enum LargeImageCache {
 /// @ViewBuilder 只能标注函数/计算属性，不能标注 struct；body 本身自带 ViewBuilder。
 struct PhotoPageView: View {
     let asset: PHAsset
+    var onTap: () -> Void = {}
 
     var body: some View {
         if asset.mediaType == .video {
             VideoPlayerContainer(asset: asset)
         } else {
-            ZoomablePhotoView(asset: asset)
+            ZoomablePhotoView(asset: asset, onSingleTap: onTap)
         }
     }
 }
@@ -1080,12 +1129,14 @@ struct VideoPlayerContainer: UIViewControllerRepresentable {
 /// 交互完全不对。
 struct ZoomablePhotoView: View {
     let asset: PHAsset
+    var onSingleTap: () -> Void = {}
     @State private var image: UIImage?
     @State private var scale: CGFloat = 1
     @State private var lastScale: CGFloat = 1
 
-    init(asset: PHAsset) {
+    init(asset: PHAsset, onSingleTap: @escaping () -> Void = {}) {
         self.asset = asset
+        self.onSingleTap = onSingleTap
         // 同步取首帧：转场一开始就要有画面，不能先白屏再转圈
         _image = State(initialValue: LargeImageCache.firstFrame(for: asset))
     }
@@ -1117,14 +1168,25 @@ struct ZoomablePhotoView: View {
                         }
                     }
             )
-            .simultaneousGesture(
-                TapGesture(count: 2).onEnded {
-                    withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.85)) {
-                        scale = scale > 1 ? 1 : 2.5
-                    }
-                    lastScale = scale
+            // 双击放大；单击（未放大时）交给外层切换沉浸模式。
+            // 双击写在前面，单击才不会被双击吃掉
+            .onTapGesture(count: 2) {
+                withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.85)) {
+                    scale = scale > 1 ? 1 : 2.5
                 }
-            )
+                lastScale = scale
+            }
+            .onTapGesture(count: 1) {
+                // 放大状态点一下先缩回原尺寸，再点才藏工具栏
+                if scale > 1.01 {
+                    withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.85)) {
+                        scale = 1
+                    }
+                    lastScale = 1
+                } else {
+                    onSingleTap()
+                }
+            }
         }
         .task(id: asset.localIdentifier) {
             // 缓存里已经有高清版就直接用，省掉一次解码

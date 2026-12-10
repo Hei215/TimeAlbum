@@ -171,6 +171,7 @@ struct SettingsView: View {
     @State private var cacheBytes: Int = 0
     @State private var cacheCount: Int = 0
     @State private var showClearDone = false
+    @State private var showSupport = false
 
     private var versionText: String {
         let info = Bundle.main.infoDictionary
@@ -182,6 +183,28 @@ struct SettingsView: View {
     var body: some View {
         // 以 push 方式进入（和相簿详情一样从右侧推入、可左滑返回），不再从底部弹出
         Form {
+                // MARK: 新手引导
+                Section {
+                    Button {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            NotificationCenter.default.post(name: .taShowWelcome, object: nil)
+                        }
+                    } label: {
+                        HStack {
+                            Label("重新观看欢迎页", systemImage: "sparkles")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                } header: {
+                    Text("新手引导")
+                } footer: {
+                    Text("再看看时光相册的五个小特点，看完直接「完成」即可，不会重置任何设置。")
+                }
+
                 // MARK: 外观
                 Section {
                     Picker("主题", selection: $theme) {
@@ -362,25 +385,72 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    HStack {
-                        Text("版本")
-                        Spacer()
-                        Text(versionText).foregroundStyle(.secondary)
+                    // 大图标 + 名字 + 版本：和「加入相簿」那种大行一致，一屏看得清楚
+                    HStack(spacing: 16) {
+                        Image("AppIconMark")
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 64, height: 64)
+                            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+                            )
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("时光相册")
+                                .font(.system(size: 20, weight: .semibold))
+                            Text("版本 \(versionText)")
+                                .font(.system(size: 14))
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Spacer(minLength: 8)
                     }
-                    HStack {
+                    .padding(.vertical, 6)
+
+                    HStack(spacing: 14) {
+                        aboutIcon("lock.shield.fill", tint: .blue)
                         Text("照片权限")
                         Spacer()
                         Text(permissionText).foregroundStyle(.secondary)
                     }
+
+                    Button {
+                        showSupport = true
+                    } label: {
+                        HStack(spacing: 14) {
+                            aboutIcon("heart.fill", tint: .pink)
+                            Text("资助项目")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.plain)
+
                     Button {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
                             UIApplication.shared.open(url)
                         }
                     } label: {
-                        Text("打开系统设置")
+                        HStack(spacing: 14) {
+                            aboutIcon("gearshape.fill", tint: .gray)
+                            Text("打开系统设置")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .foregroundStyle(.primary)
                     }
+                    .buttonStyle(.plain)
                 } header: {
                     Text("关于")
+                } footer: {
+                    Text("时光相册由个人独立开发并免费提供，禁止任何形式的非法倒卖、二次售卖或商业牟利。")
                 }
         }
         // Form 自带一层不透明底，不去掉的话背景层永远被盖住
@@ -394,10 +464,25 @@ struct SettingsView: View {
             splashPreview = TAFiles.image(TAFiles.splashCustomName)
             mainPreview = TAFiles.image(TAFiles.mainCustomName)
         }
+        .sheet(isPresented: $showSupport) {
+            SupportSheet()
+        }
         .alert("已清除", isPresented: $showClearDone) {
             Button("好", role: .cancel) {}
         }
         .taBackdrop()
+    }
+
+    /// 关于页里统一方角图标，尺寸和名字行对齐
+    private func aboutIcon(_ name: String, tint: Color) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .frame(width: 28, height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(tint.gradient)
+            )
     }
 
     private var permissionText: String {
@@ -529,4 +614,68 @@ struct TaBackdropModifier: ViewModifier {
 
 extension View {
     func taBackdrop() -> some View { modifier(TaBackdropModifier()) }
+}
+
+// MARK: - 资助项目
+//
+// 收款码走本地资源（Assets 里的 SupportQR），不联网，也不会被当成功能解锁：
+// 资助纯属自愿，点了看不到任何「已解锁」之类的东西。
+
+struct SupportSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    VStack(spacing: 8) {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 26))
+                            .foregroundStyle(.pink)
+                        Text("支持时光相册")
+                            .font(.system(size: 22, weight: .semibold))
+                        Text("如果它帮你少翻了几次相册，可以请我喝杯咖啡。\n金额随意，纯属心意。")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.top, 6)
+
+                    Image("SupportQR")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 280)
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .fill(Color(.secondarySystemGroupedBackground))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                        )
+                        .shadow(color: .black.opacity(0.08), radius: 16, y: 6)
+
+                    Text("支付宝「扫一扫」扫码，或长按图片识别")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+
+                    Text("时光相册完全免费，资助不会解锁任何功能，也不影响后续更新。\n禁止任何人以本项目名义收费、倒卖或商业牟利。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.tertiary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 2)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 30)
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
 }

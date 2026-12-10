@@ -7,10 +7,10 @@ import Photos
 enum ThumbnailCache {
     static let shared: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
-        // 5 列时每格约 90pt，3 倍屏也就是 270px；280px 的缩略图解码后约 320KB。
-        // 240 张封顶 ≈ 30MB，正好落在这条内存线内，不会再出现「刚滚过去就又被淘汰」的抖动。
-        cache.countLimit = 240
-        cache.totalCostLimit = 30 * 1024 * 1024
+        // 5 列时每格约 78pt，3 倍屏约 234px；按 384px 请求留了余量，放大也不糊。
+        // 384px 解码后约 590KB，160 张封顶约 70MB，滚过去不会马上被淘汰。
+        cache.countLimit = 160
+        cache.totalCostLimit = 70 * 1024 * 1024
         return cache
     }()
 
@@ -70,21 +70,25 @@ enum PhotoImageLoader {
             let options = PHImageRequestOptions()
             // 缩略图只读本地；iCloud 照片等点进大图再下载，避免滚动时批量联网
             options.isNetworkAccessAllowed = false
-            options.deliveryMode = .opportunistic
-            options.resizeMode = .fast
+            // 关键：不要 opportunistic。那个模式会先回一张降采样的模糊图，
+            // 一旦把它缓存下来，格子里就永远是糊的。
+            options.deliveryMode = .highQualityFormat
+            // exact 让 PhotoKit 按我们要的像素精算，而不是就近取一个粗糙档位
+            options.resizeMode = .exact
+            options.version = .current
             PHImageManager.default().requestImage(
                 for: asset, targetSize: target, contentMode: .aspectFill, options: options
             ) { image, info in
-                if let image {
-                    once.finish(image)
-                    return
-                }
-                // 模糊版还没出图就等下一帧；报错或被取消才收尾
                 if let info {
+                    // 降质的中间帧一律丢掉，只等高清晰那张
                     let degraded = info[PHImageResultIsDegradedKey] as? Bool ?? false
                     if degraded { return }
+                    if info[PHImageCancelledKey] as? Bool == true || info[PHImageErrorKey] != nil {
+                        once.finish(nil)
+                        return
+                    }
                 }
-                once.finish(nil)
+                once.finish(image)
             }
         }
     }
@@ -165,9 +169,9 @@ struct PhotoThumbnailView: View {
                 return
             }
 
-            // 按实际显示尺寸请求：5 列每格 ≈ 90pt × 3 倍屏 = 270px。
-            // 原来一律要 360px，单张解码内存大 1.9 倍，长列表滚起来内存曲线一路往上爬。
-            let target = CGSize(width: 280, height: 280)
+            // 按实际显示尺寸再留点余量：5 列每格 ≈ 78pt × 3 倍屏 ≈ 234px，
+            // 按 384px 取图，格子像素对齐后边缘是利的，不会发虚。
+            let target = CGSize(width: 384, height: 384)
             let loaded = await PhotoImageLoader.load(asset, target: target)
 
             await ThumbnailGate.shared.release()

@@ -67,6 +67,10 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published var groupsVersion = 0
     @Published var trashedPhotos: [TrashedPhoto] = []
     @Published var albums: [AlbumModel] = []
+    /// 固定的「收藏」相簿：即使一张收藏都没有也始终存在（照片为空时用占位封面）
+    @Published var favoritesAlbum: AlbumModel?
+    /// 系统「照片」里的收藏集合（App 内角标、收藏相簿共用这一份，双向一致）
+    @Published var favoriteIDs: Set<String> = []
     @Published var authorizationStatus: PHAuthorizationStatus = .notDetermined
     @Published var isLoading = false
 
@@ -149,7 +153,7 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
         // 1. 智能相簿：固定顺序，缺哪类就跳过
         let smartOrder: [PHAssetCollectionSubtype] = [
-            .smartAlbumFavorites,     // 个人收藏
+            // 收藏不在这里，下面单独做成常驻卡片
             .smartAlbumVideos,        // 视频
             .smartAlbumScreenshots,   // 截屏
             .smartAlbumSelfPortraits, // 自拍
@@ -162,6 +166,36 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             if let model = makeModel(collection, isSmart: true) {
                 smart.append(model)
             }
+        }
+
+        // 「收藏」单独做一张常驻卡片：标题固定中文「收藏」，
+        // 不再走 makeModel（那张会因为 0 张直接返回 nil，卡片就消失了）。
+        if let fav = PHAssetCollection.fetchAssetCollections(
+            with: .smartAlbum, subtype: .smartAlbumFavorites, options: nil
+        ).firstObject {
+            let assets = PHAsset.fetchAssets(in: fav, options: nil)
+            var count = 0
+            var cover: PHAsset?
+            var ids: Set<String> = []
+            assets.enumerateObjects { asset, _, _ in
+                if !excluded.contains(asset.localIdentifier) {
+                    count += 1
+                    ids.insert(asset.localIdentifier)
+                    if cover == nil { cover = asset }
+                }
+            }
+            favoriteIDs = ids
+            favoritesAlbum = AlbumModel(
+                id: fav.localIdentifier,
+                title: "收藏",
+                count: count,
+                coverAsset: cover,
+                collection: fav,
+                isSmart: true
+            )
+        } else {
+            favoriteIDs = []
+            favoritesAlbum = nil
         }
 
         // 2. 用户自建相簿：照片多的排前面
@@ -179,6 +213,35 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         user.sort { $0.count > $1.count }
 
         albums = smart + user
+    }
+
+    /// 老版本只把收藏存在本地 UserDefaults（key: favoritePhotos），
+    /// 系统「照片」里其实没有收藏。这里做一次性迁移：
+    /// 本地收藏过的照片全部写成系统收藏，完成后清掉本地 key。
+    func migrateLocalFavoritesToSystemIfNeeded() {
+        let key = "favoritePhotos"
+        let ids = UserDefaults.standard.stringArray(forKey: key) ?? []
+        guard !ids.isEmpty else { return }
+
+        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        var pending: [PHAsset] = []
+        fetched.enumerateObjects { asset, _, _ in
+            if !asset.isFavorite { pending.append(asset) }
+        }
+        guard !pending.isEmpty else {
+            UserDefaults.standard.removeObject(forKey: key)
+            return
+        }
+        PHPhotoLibrary.shared().performChanges {
+            for asset in pending {
+                PHAssetChangeRequest(for: asset).isFavorite = true
+            }
+        } completionHandler: { success, _ in
+            guard success else { return }
+            DispatchQueue.main.async {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
     }
 
     func loadPhotos() async {
@@ -430,6 +493,7 @@ enum TAKeys {
     static let pinnedAlbums = "ta.pinnedAlbums"
     static let albumTitles = "ta.albumTitles"
     static let albumCovers = "ta.albumCovers"
+    static let welcomeSeen = "ta.welcomeSeen"     // 是否已看过四屏引导
 }
 
 // MARK: - 相簿本地偏好（置顶 / 重命名 / 自定义封面）

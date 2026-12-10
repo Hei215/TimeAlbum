@@ -46,6 +46,10 @@ struct ContentView: View {
     // 收藏角标：大图里收藏/取消后通过通知刷新，不用退出重进才更新
     @State private var favoriteIDs: Set<String> = FavoritesStore.load()
 
+    // 首次启动的四屏引导
+    @AppStorage(TAKeys.welcomeSeen) private var welcomeSeen = false
+    @State private var showWelcome = false
+
     // 分组总大小缓存：按需异步计算，避免读取照片库时同步遍历所有资源
     @State private var groupSizes: [String: Int64] = [:]
 
@@ -135,20 +139,41 @@ struct ContentView: View {
                 .presentationDragIndicator(.hidden)
                 .presentationCornerRadius(20)
         }
-        .confirmationDialog("移到最近删除？", isPresented: $showMultiDeleteConfirm, titleVisibility: .visible) {
+        // 用系统 alert：从中心弹出、有原生弹簧转场，按钮也是系统红色 destructive
+        .alert("移到最近删除？", isPresented: $showMultiDeleteConfirm) {
             Button("删除 \(selectedIDs.count) 张", role: .destructive) { deleteSelected() }
             Button("取消", role: .cancel) {}
         } message: {
             Text("照片会移到「最近删除」，可在回收站恢复。")
         }
-        .confirmationDialog("删除这一组？", isPresented: Binding(
+        .alert("删除这一组？", isPresented: Binding(
             get: { pendingDeleteGroupID != nil },
             set: { if !$0 { pendingDeleteGroupID = nil } }
-        ), titleVisibility: .visible) {
+        )) {
             Button("移到最近删除", role: .destructive) { deletePendingGroup() }
             Button("取消", role: .cancel) {}
         } message: {
             Text("整组照片会移到「最近删除」，可在回收站恢复。")
+        }
+        // 首次启动：等启动遮罩退场后再淡入四屏引导。
+        // 用整屏 overlay 而不是 fullScreenCover：cover 会被单独塞进一个
+        // presentation 容器，宽度偶尔不是屏幕宽度，导致左右切边；overlay 直接吃父视图尺寸。
+        .overlay {
+            if showWelcome {
+                WelcomeView(photoManager: photoManager) {
+                    welcomeSeen = true
+                    withAnimation(.easeInOut(duration: 0.3)) { showWelcome = false }
+                }
+                .transition(.opacity)
+                .zIndex(40)
+            }
+        }
+        .onChange(of: showSplash) { _, value in
+            guard !value, !welcomeSeen else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showWelcome = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .taShowWelcome)) { _ in
+            showWelcome = true
         }
         .alert("操作失败", isPresented: Binding(
             get: { errorMessage != nil },
@@ -163,6 +188,12 @@ struct ContentView: View {
             favoriteIDs = FavoritesStore.load()
             gridColumns = settingColumns
             if !splashEnabled { showSplash = false }
+            // 老版本存在本地的收藏，一次性写进系统相册
+            photoManager.migrateLocalFavoritesToSystemIfNeeded()
+            // 启动遮罩关掉的情况，onChange 不会触发，这里补一次
+            if !showSplash && !welcomeSeen {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showWelcome = true }
+            }
         }
         .onChange(of: settingColumns) { _, newValue in
             withAnimation(.snappy(duration: 0.22)) { gridColumns = newValue }
@@ -396,14 +427,19 @@ struct ContentView: View {
 
     // MARK: - 多选底部药丸栏（系统玻璃材质）
     private var multiSelectBar: some View {
+        // 每个按钮的 label 都撑满整条药丸的高度和四分之一宽度，并显式给 contentShape，
+        // 这样点在图标旁边、图标上方、按钮之间的空白都能命中，也不会穿透到底下的照片格子。
+        // 之前 label 只有一个 VStack（图标+文字那么大），能点的区域约 30×40pt，必须"精准点"。
         HStack(spacing: 0) {
             Button { exitSelectMode() } label: {
                 VStack(spacing: 4) {
                     Image(systemName: "xmark").font(.title3)
                     Text("取消").font(.caption2)
                 }
+                .multiSelectHitArea()
             }
-            Spacer()
+            .buttonStyle(.plain)
+
             Button { shareSelected() } label: {
                 VStack(spacing: 4) {
                     if isPreparingShare {
@@ -413,28 +449,35 @@ struct ContentView: View {
                     }
                     Text(isPreparingShare ? "准备中" : "分享").font(.caption2)
                 }
+                .multiSelectHitArea()
             }
+            .buttonStyle(.plain)
             .disabled(selectedIDs.isEmpty || isPreparingShare)
-            Spacer()
+
             Button { showAddToAlbum = true } label: {
                 VStack(spacing: 4) {
                     Image(systemName: "folder.badge.plus").font(.title3)
                     Text("加入相簿").font(.caption2)
                 }
+                .multiSelectHitArea()
             }
+            .buttonStyle(.plain)
             .disabled(selectedIDs.isEmpty)
-            Spacer()
+
             Button { showMultiDeleteConfirm = true } label: {
                 VStack(spacing: 4) {
                     Image(systemName: "trash").font(.title3)
                     Text("删除").font(.caption2)
                 }
                 .foregroundStyle(.red)
+                .multiSelectHitArea()
             }
+            .buttonStyle(.plain)
             .disabled(selectedIDs.isEmpty)
         }
         .frame(height: 64)
-        .padding(.horizontal, 24)
+        .contentShape(Capsule())
+        .padding(.horizontal, 12)
         .liquidGlass(Capsule(), interactive: true)
     }
 
@@ -480,6 +523,7 @@ struct ContentView: View {
                     // 拖选时格子和手指都用这一套坐标系，滚动时两边同步位移，
                     // 不会再出现「点在上半屏、选中下半屏」的错位。
                     .coordinateSpace(name: "albumGrid")
+                    .scrollDisabled(selectionDragActive)
                     .refreshable {
                         // 和系统照片一致：在相册顶部往下拉即可刷新
                         await photoManager.loadPhotos()
@@ -528,26 +572,46 @@ struct ContentView: View {
     private var albumTopBar: some View {
         HStack(spacing: 8) {
             if selectMode {
-                // 多选态：整条宽度合并成一颗胶囊
-                HStack(spacing: 12) {
-                    Button("取消") { exitSelectMode() }
-                    Spacer(minLength: 0)
+                // 多选态：不再是一整条大胶囊，改成左右两颗独立的液态玻璃按钮，
+                // 中间只留「已选 N 张」这行字，跟系统照片的多选态观感更接近。
+                HStack(spacing: 10) {
+                    Button { exitSelectMode() } label: {
+                        Text("取消")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 18)
+                            .frame(height: 44)
+                        .liquidGlass(Capsule(), interactive: true)
+                        .overlay {
+                            Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
+                        }
+                        .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer(minLength: 4)
+
                     Text("已选 \(selectedIDs.count) 张")
                         .font(.subheadline.weight(.semibold))
-                    Spacer(minLength: 0)
-                    Button("全选") {
-                        selectedIDs = Set(photoManager.groups.flatMap { $0.assets.map { $0.localIdentifier } })
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+
+                    Spacer(minLength: 4)
+
+                    Button { toggleSelectAll() } label: {
+                        Text(allIdsSelected ? "取消全选" : "全选")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 16)
+                            .frame(height: 44)
+                            .liquidGlass(Capsule(), interactive: true)
+                            .overlay {
+                                Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
+                            }
+                            .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                            .contentShape(Capsule())
                     }
+                    .buttonStyle(.plain)
                 }
-                .font(.subheadline)
-                .padding(.horizontal, 18)
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .liquidGlass(Capsule(), interactive: true)
-                .overlay {
-                    Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
-                }
-                .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
             } else {
                 // 时间：与右侧按钮同一套材质、同一高度
                 // 点一下循环切换 日 → 月 → 年 → 全部（替代原来底部那排「年 月 日 全部」）
@@ -797,6 +861,8 @@ struct ContentView: View {
                 }
                 // 多选时用 simultaneousGesture：横着拖 → 选行；竖着拖 → 照常滚动列表，
                 // 不会因为手指压在缩略图上就滚不动，也不会顺手误选一片。
+                // 长按 0.18s 才进入框选；手指一移动超过 16pt 就判失败，
+                // 所以单纯的上下滑动只会滚动列表、不会误选
                 .simultaneousGesture(selectionDragGesture(for: asset))
         } else {
             // 这里原来用 Button + onLongPressGesture：Button 自己的点击手势会吃掉长按，
@@ -825,7 +891,8 @@ struct ContentView: View {
     private func thumbnailFace(asset: PHAsset, size: CGFloat) -> some View {
         let isSelected = selectedIDs.contains(asset.localIdentifier)
         let isLive = asset.mediaSubtypes.contains(.photoLive)
-        let isFavorite = favoriteIDs.contains(asset.localIdentifier)
+        // 直接用系统「照片」里的收藏状态，App 里收藏 = 系统里收藏
+        let isFavorite = asset.isFavorite || favoriteIDs.contains(asset.localIdentifier)
         let isVideo = asset.mediaType == .video
 
         return ZStack {
@@ -901,14 +968,18 @@ struct ContentView: View {
         //
         // 不再判断方向：以前 `abs(dx) >= abs(dy)` 才起手，竖着划永远选不中；
         // 现在横着竖着都算，手指扫过哪一格就选中哪一格。
-        DragGesture(minimumDistance: 4, coordinateSpace: .named("albumGrid"))
+        // 必须「先长按、再拖动」才算框选。
+        // 原来是纯 DragGesture + simultaneousGesture：手指一上滑，
+        // 它和 ScrollView 的滚动同时生效，从锚点格到手指位置整段被选中，
+        // 就是「上滑变成误选一片」。长按 0.18s 起手后，单纯的滑动只剩滚动。
+        LongPressGesture(minimumDuration: 0.18, maximumDistance: 16)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("albumGrid")))
             .onChanged { value in
-                // 用 startLocation 判断是不是新的一次拖动：ScrollView 抢手势时
-                // onEnded 可能不来，只靠 active 标记会让下一次拖动沿用旧锚点。
-                if !selectionDragActive || selectionDragStart != value.startLocation {
-                    beginSelectionDrag(at: asset.localIdentifier, point: value.startLocation)
+                guard case .second(true, let drag?) = value else { return }
+                if !selectionDragActive || selectionDragStart != drag.startLocation {
+                    beginSelectionDrag(at: asset.localIdentifier, point: drag.startLocation)
                 }
-                updateSelectionDrag(at: value.location)
+                updateSelectionDrag(at: drag.location)
             }
             .onEnded { _ in endSelectionDrag() }
     }
@@ -1021,6 +1092,21 @@ struct ContentView: View {
     }
     private func toggleSelection(_ id: String) {
         if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
+    }
+
+    /// 顶部「全选 / 取消全选」用：当前是否已经把相册里所有照片都选上了
+    private var allIdsSelected: Bool {
+        let all = photoManager.groups.flatMap { $0.assets.map { $0.localIdentifier } }
+        return !all.isEmpty && selectedIDs.count >= all.count
+    }
+
+    /// 全选与取消全选共用一个入口，按钮文案随状态切换
+    private func toggleSelectAll() {
+        if allIdsSelected {
+            selectedIDs.removeAll()
+        } else {
+            selectedIDs = Set(photoManager.groups.flatMap { $0.assets.map { $0.localIdentifier } })
+        }
     }
 
     private func shareSelected() {
@@ -1141,6 +1227,8 @@ struct ContentView: View {
 }
 
 extension Notification.Name {
+    /// 设置页里点「重新观看引导」
+    static let taShowWelcome = Notification.Name("TimeAlbum.showWelcome")
     /// 大图里收藏/取消收藏后，通知相册网格刷新角标
     static let favoritesChanged = Notification.Name("TimeAlbum.favoritesChanged")
 }

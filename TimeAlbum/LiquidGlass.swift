@@ -185,3 +185,16 @@ extension View {
         }
     }
 }
+
+extension View {
+    /// 多选底部工具条里单个按钮的命中区域。
+    ///
+    /// SwiftUI 的 Button 只会把 label 的实际尺寸当成可点区域，而这里 label 原本
+    /// 只有一个「图标 + 小字」的 VStack（约 30×40pt），所以过去必须精准点在图标上，
+    /// 点偏一点就穿透到下面的照片格子。撑满整条药丸的高度 + 所在列宽，再显式
+    /// contentShape(Rectangle())，把透明区域也变成可点区域。
+    func multiSelectHitArea() -> some View {
+        frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+    }
+}

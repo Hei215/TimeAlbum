@@ -17,12 +17,17 @@ struct AlbumsView: View {
 
     /// 置顶的排前面，其余按张数
     private var shownAlbums: [AlbumModel] {
-        prefs.sort(photoManager.albums)
+        // 「收藏」永远排第一，且系统相簿列表里已经不会再出现一遍
+        let rest = prefs.sort(photoManager.albums)
+        if let fav = photoManager.favoritesAlbum {
+            return [fav] + rest.filter { $0.id != fav.id }
+        }
+        return rest
     }
 
     var body: some View {
         Group {
-            if photoManager.albums.isEmpty {
+            if shownAlbums.isEmpty {
                 VStack(spacing: 14) {
                     Image(systemName: "square.stack.3d.up").font(.system(size: 48)).foregroundStyle(.secondary)
                     Text("没有相簿").font(.title3.weight(.semibold))
@@ -128,7 +133,14 @@ struct AlbumsView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 14))
 
                     // 智能相簿角标（收藏 / 视频 / 截屏…）
-                    if album.isSmart {
+                    if album.id == photoManager.favoritesAlbum?.id {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Color.red.opacity(0.92))
+                            .shadow(color: .black.opacity(0.35), radius: 2)
+                            .padding(9)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    } else if album.isSmart {
                         Text("智能")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.white)
@@ -257,12 +269,14 @@ struct AlbumCoverView: View {
         .clipped()
         .task(id: asset.localIdentifier) {
             let options = PHImageRequestOptions()
-            options.deliveryMode = .opportunistic
-            options.resizeMode = .fast
+            // 同样不要 opportunistic：先到的降质帧不进 UI，封面才不会糊
+            options.deliveryMode = .highQualityFormat
+            options.resizeMode = .exact
             PHImageManager.default().requestImage(
-                for: asset, targetSize: CGSize(width: 300, height: 300),
+                for: asset, targetSize: CGSize(width: 360, height: 360),
                 contentMode: .aspectFill, options: options
-            ) { img, _ in
+            ) { img, info in
+                if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded { return }
                 if let img { image = img }
             }
         }
@@ -479,7 +493,7 @@ struct AlbumDetailView: View {
                     Image(systemName: "xmark").font(.system(size: 20, weight: .medium))
                     Text("取消").font(.caption2)
                 }
-                .frame(maxWidth: .infinity)
+                .multiSelectHitArea()
             }
             .buttonStyle(.plain)
 
@@ -492,7 +506,7 @@ struct AlbumDetailView: View {
                     }
                     Text(isPreparingShare ? "准备中" : "分享").font(.caption2)
                 }
-                .frame(maxWidth: .infinity)
+                .multiSelectHitArea()
             }
             .buttonStyle(.plain)
             .disabled(selectedIDs.isEmpty || isPreparingShare)
@@ -502,13 +516,14 @@ struct AlbumDetailView: View {
                     Image(systemName: "trash").font(.system(size: 20, weight: .medium))
                     Text("删除").font(.caption2)
                 }
-                .frame(maxWidth: .infinity)
                 .foregroundStyle(.red)
+                .multiSelectHitArea()
             }
             .buttonStyle(.plain)
             .disabled(selectedIDs.isEmpty)
         }
         .frame(height: 64)
+        .contentShape(Capsule())
         .padding(.horizontal, 8)
         .liquidGlass(Capsule(), interactive: true)
     }
@@ -664,19 +679,8 @@ struct AlbumDetailView: View {
             .overlay { Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6) }
             .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
 
-            Spacer(minLength: 6)
-
-            Button { dismiss() } label: {
-                Text("完成")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 16)
-                    .frame(height: 44)
-                    .liquidGlass(Capsule(), interactive: true)
-                    .overlay { Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6) }
-                    .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
-            }
-            .buttonStyle(.plain)
+            // 「完成」按钮已去掉：详情页本身就是 push 进来的，左滑 / 左上角返回即可
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
         .padding(.top, 2)
@@ -916,42 +920,87 @@ struct AddToAlbumSheet: View {
     @State private var albums: [PHAssetCollection] = []
     @State private var showNewAlbum = false
     @State private var newName = ""
+    /// 只在真正写库的那一刻为真，用来防连点；不再拿它去 disable 整个列表，
+    /// 否则新建完一遍列表就整片变灰，得取消重进才恢复。
     @State private var busy = false
     @State private var tip: String?
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
                     Button {
                         newName = ""
                         showNewAlbum = true
                     } label: {
-                        Label("新建相簿并加入", systemImage: "folder.badge.plus")
-                    }
-                    .disabled(busy || assets.isEmpty)
-                }
-
-                Section {
-                    ForEach(albums, id: \.localIdentifier) { album in
-                        Button {
-                            add(assets, to: album)
-                        } label: {
-                            HStack {
-                                Text(album.localizedTitle ?? "未命名")
-                                    .foregroundStyle(.primary)
-                                Spacer()
-                                Text("\(album.estimatedAssetCount >= 0 ? album.estimatedAssetCount : 0) 张")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
+                        HStack(spacing: 14) {
+                            Image(systemName: "folder.badge.plus")
+                                .font(.system(size: 21, weight: .regular))
+                                .foregroundStyle(Color.accentColor)
+                                .frame(width: 26)
+                            Text("新建相簿并加入")
+                                .font(.system(size: 17))
+                                .foregroundStyle(.primary)
+                            Spacer()
                         }
-                        .disabled(busy)
+                        .padding(.horizontal, 18)
+                        .frame(height: 60)
+                        .background(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .fill(Color(.secondarySystemGroupedBackground))
+                        )
                     }
-                } header: {
-                    Text("相簿")
+                    .buttonStyle(.plain)
+                    .disabled(busy || assets.isEmpty)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("相簿")
+                            .font(.system(size: 15))
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 18)
+
+                        if albums.isEmpty {
+                            Text("还没有相簿")
+                                .font(.system(size: 16))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 18).padding(.vertical, 22)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                        .fill(Color(.secondarySystemGroupedBackground))
+                                )
+                        } else {
+                            VStack(spacing: 0) {
+                                ForEach(Array(albums.enumerated()), id: \.element.localIdentifier) { index, album in
+                                    Button {
+                                        addAssets(assets, to: album, thenClose: true)
+                                    } label: {
+                                        AlbumPickRow(album: album)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(busy)
+
+                                    if index < albums.count - 1 {
+                                        Rectangle()
+                                            .fill(Color.primary.opacity(0.06))
+                                            .frame(height: 0.5)
+                                            .padding(.leading, 90)
+                                    }
+                                }
+                            }
+                            .background(
+                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    .fill(Color(.secondarySystemGroupedBackground))
+                            )
+                        }
+                    }
                 }
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .padding(.bottom, 40)
             }
+            .background(Color(.systemGroupedBackground))
+            .scrollIndicators(.hidden)
             .navigationTitle("加入相簿")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -993,22 +1042,34 @@ struct AddToAlbumSheet: View {
         albums = result
     }
 
-    private func add(_ assets: [PHAsset], to album: PHAssetCollection) {
-        guard !assets.isEmpty, !busy else { return }
+    /// 真正落库的那一步。和 `busy` 解耦：新建相簿的回调里直接调用这里，
+    /// 不会再被 createAndAdd 自己置上的 busy 挡住（旧版就是卡在这一点，照片没加进去、
+    /// 列表还一直灰着）。
+    private func addAssets(_ assets: [PHAsset], to album: PHAssetCollection,
+                           thenClose: Bool, onDone: (() -> Void)? = nil) {
+        guard !assets.isEmpty else { return }
+        let picked = assets
         busy = true
         PHPhotoLibrary.shared().performChanges {
             if let req = PHAssetCollectionChangeRequest(for: album) {
-                req.addAssets(assets as NSArray)
+                req.addAssets(picked as NSArray)
             }
         } completionHandler: { success, _ in
             DispatchQueue.main.async {
                 busy = false
                 if success {
-                    tip = "已加入「\(album.localizedTitle ?? "相簿")」"
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { dismiss() }
+                    let name = album.localizedTitle ?? "相簿"
+                    if thenClose {
+                        tip = "已加入「\(name)」"
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { dismiss() }
+                    } else {
+                        tip = "已加入「\(name)」"
+                    }
+                    loadAlbums()
                 } else {
                     tip = "加入失败，请检查照片权限"
                 }
+                onDone?()
             }
         }
     }
@@ -1016,7 +1077,7 @@ struct AddToAlbumSheet: View {
     private func createAndAdd(_ rawName: String) {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         let picked = assets
-        guard !name.isEmpty, !picked.isEmpty, !busy else { return }
+        guard !name.isEmpty, !picked.isEmpty, busy == false else { return }
         busy = true
         var placeholderID: String = ""
         PHPhotoLibrary.shared().performChanges {
@@ -1033,7 +1094,77 @@ struct AddToAlbumSheet: View {
                 DispatchQueue.main.async { busy = false; tip = "新建失败" }
                 return
             }
-            add(picked, to: created)
+            DispatchQueue.main.async {
+                // 先把新相簿顶到列表最前面，用户马上就能看见它
+                busy = false
+                if !albums.contains(where: { $0.localIdentifier == created.localIdentifier }) {
+                    albums.insert(created, at: 0)
+                }
+            }
+            // 再把照片塞进去；成功后会再刷一遍列表把张数更新掉
+            addAssets(picked, to: created, thenClose: false)
+        }
+    }
+}
+
+/// 加入相簿里的单行：左边封面（右下角张数），右边相簿名。
+private struct AlbumPickRow: View {
+    let album: PHAssetCollection
+    @State private var cover: UIImage?
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ZStack(alignment: .bottomTrailing) {
+                Group {
+                    if let cover {
+                        Image(uiImage: cover).resizable().scaledToFill()
+                    } else {
+                        Color(.tertiarySystemFill)
+                            .overlay(
+                                Image(systemName: "photo")
+                                    .font(.system(size: 18))
+                                    .foregroundStyle(.tertiary)
+                            )
+                    }
+                }
+                .frame(width: 60, height: 60)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                if album.estimatedAssetCount > 0 {
+                    Text("\(album.estimatedAssetCount)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.45), radius: 2, y: 0.5)
+                        .padding(.trailing, 5)
+                        .padding(.bottom, 3)
+                }
+            }
+
+            Text(album.localizedTitle ?? "未命名")
+                .font(.system(size: 17))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+        }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
+        .task(id: album.localIdentifier) {
+            let options = PHFetchOptions()
+            options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+            guard let asset = PHAsset.fetchAssets(in: album, options: options).firstObject else { return }
+            let req = PHImageRequestOptions()
+            req.deliveryMode = .highQualityFormat
+            req.resizeMode = .exact
+            req.isNetworkAccessAllowed = false
+            PHImageManager.default().requestImage(
+                for: asset, targetSize: CGSize(width: 180, height: 180),
+                contentMode: .aspectFill, options: req
+            ) { img, info in
+                if let degraded = info?[PHImageResultIsDegradedKey] as? Bool, degraded { return }
+                if let img { cover = img }
+            }
         }
     }
 }
