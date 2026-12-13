@@ -72,8 +72,10 @@ struct SplashView: View {
                         .scaleEffect((enter ? 1.0 : 1.12) + (blurRadius / 100))
                         .blur(radius: blurRadius, opaque: true)
                 } else {
+                    // 还没有底图（照片库还没读完 / 没有权限）时，别退回系统白底 ——
+                    // 那就是「一进 App 先白一下」的来源。这里沿用上面那层深色兜底。
                     LinearGradient(
-                        colors: [Color(uiColor: .secondarySystemBackground), Color(uiColor: .systemBackground)],
+                        colors: [Color(white: 0.13), Color(white: 0.04)],
                         startPoint: .top, endPoint: .bottom
                     )
                 }
@@ -172,6 +174,7 @@ struct SettingsView: View {
     @State private var cacheCount: Int = 0
     @State private var showClearDone = false
     @State private var showSupport = false
+    @State private var showUpdateCheck = false
 
     private var versionText: String {
         let info = Bundle.main.infoDictionary
@@ -199,10 +202,25 @@ struct SettingsView: View {
                                 .foregroundStyle(.tertiary)
                         }
                     }
+
+                    Button {
+                        dismiss()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            NotificationCenter.default.post(name: .taShowCoach, object: nil)
+                        }
+                    } label: {
+                        HStack {
+                            Label("重看操作提示", systemImage: "hand.tap")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
                 } header: {
                     Text("新手引导")
                 } footer: {
-                    Text("再看看时光相册的五个小特点，看完直接「完成」即可，不会重置任何设置。")
+                    Text("欢迎页看整体介绍；操作提示会用四步圈出日期、照片、相簿和设置。随时可看，不会重置任何设置。")
                 }
 
                 // MARK: 外观
@@ -417,6 +435,24 @@ struct SettingsView: View {
                     }
 
                     Button {
+                        showUpdateCheck = true
+                    } label: {
+                        HStack(spacing: 14) {
+                            aboutIcon("arrow.down.circle.fill", tint: .blue)
+                            Text("检查更新")
+                            Spacer()
+                            Text(versionText)
+                                .font(.system(size: 14))
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .foregroundStyle(.primary)
+                    }
+                    .buttonStyle(.tintedRow)
+
+                    Button {
                         showSupport = true
                     } label: {
                         HStack(spacing: 14) {
@@ -429,7 +465,7 @@ struct SettingsView: View {
                         }
                         .foregroundStyle(.primary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.tintedRow)
 
                     Button {
                         if let url = URL(string: UIApplication.openSettingsURLString) {
@@ -446,7 +482,7 @@ struct SettingsView: View {
                         }
                         .foregroundStyle(.primary)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.tintedRow)
                 } header: {
                     Text("关于")
                 } footer: {
@@ -460,12 +496,23 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .enableSwipeBack()
         .onAppear {
+            #if DEBUG
+            // 调试钩子：模拟器点不动 Form 行，用环境变量直接把面板顶出来截图
+            if ProcessInfo.processInfo.environment["TA_SHOW_UPDATE"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showUpdateCheck = true }
+            }
+            #endif
             refreshCacheInfo()
             splashPreview = TAFiles.image(TAFiles.splashCustomName)
             mainPreview = TAFiles.image(TAFiles.mainCustomName)
         }
         .sheet(isPresented: $showSupport) {
             SupportSheet()
+        }
+        .sheet(isPresented: $showUpdateCheck) {
+            UpdateCheckSheet()
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
         }
         .alert("已清除", isPresented: $showClearDone) {
             Button("好", role: .cancel) {}
@@ -678,4 +725,364 @@ struct SupportSheet: View {
             }
         }
     }
+}
+
+// MARK: - 检查更新
+
+/// 只在用户点「检查更新」时才发一次请求：
+/// 读 GitHub 的 releases/latest，比对版本号，然后给两个下载入口。
+/// 没有后台轮询、不上传任何数据。
+enum UpdateChecker {
+    static let repoAPI = URL(string: "https://api.github.com/repos/Hei215/TimeAlbum/releases/latest")!
+    static let githubDownload = URL(string: "https://github.com/Hei215/TimeAlbum/releases/latest")!
+    static let panDownload = URL(string: "https://pan.baidu.com/s/1G1dkYoTE1w6tvhchP7zwUw?pwd=8Ss6")!
+
+    struct Release {
+        let version: String   // 2.29
+        let build: Int        // 29
+        /// Release 正文（新版才有）
+        var notes: String = ""
+        var display: String { "\(version)（Build \(build)）" }
+    }
+
+    enum Result {
+        case newer(Release)
+        case current
+        case failed
+    }
+
+    /// 从 `v2.29-b29` 这种 tag 里拆出版本和构建号；拆不出来就当失败
+    static func parse(tag: String) -> Release? {
+        let cleaned = tag.trimmingCharacters(in: .whitespaces).lowercased()
+        guard cleaned.hasPrefix("v") else { return nil }
+        var body = cleaned.dropFirst()
+        var build: Int?
+        if let range = body.range(of: "-b") {
+            build = Int(body[range.upperBound...])
+            body = body[..<range.lowerBound]
+        }
+        let version = String(body)
+        guard !version.isEmpty, let build else { return nil }
+        return Release(version: version, build: build)
+    }
+
+    /// 当前安装的版本，格式和 parse 出来的对齐
+    static var installed: Release {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String ?? "0"
+        let build = Int(info?["CFBundleVersion"] as? String ?? "0") ?? 0
+        return Release(version: short, build: build)
+    }
+
+    /// 把 Release 正文里的 markdown 记号去掉，只留人话
+    static func cleanNotes(_ body: String) -> String {
+        body.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .compactMap { line -> String? in
+                guard !line.isEmpty, line != "#", !line.hasPrefix("---") else { return nil }
+                var text = line.replacingOccurrences(of: "**", with: "")
+                if text.hasPrefix("- ") || text.hasPrefix("* ") { text = "· " + text.dropFirst(2) }
+                while text.hasPrefix("#") { text = String(text.dropFirst()).trimmingCharacters(in: .whitespaces) }
+                return text
+            }
+            .joined(separator: "\n")
+    }
+
+    /// 本机这一版的改动摘要，用来在「已是最新」时告诉用户这版做了什么
+    static func localNotes(version: String, build: Int) -> String {
+        let table: [String: String] = [
+            "2.30": """
+            · 搜索改成原地展开，不再整页弹出
+            · 大图沉浸式修掉上下黑边，截图能铺满
+            · 分享不再先弹空白窗，命中缓存直接弹
+            · 实况文本菜单、分享面板系统项改中文
+            · 「关于」里按钮按下有反馈，不再像没点
+            · 检查更新面板重做，没有新版就不给下载按钮
+            · 大图页底部缩略条不再是一排灰块
+            """,
+            "2.29": """
+            · 相簿页重新设计，封面 + 张数 + 长按菜单
+            · 新增回收站，删除的照片可恢复
+            · 右侧时间索引条，长列表快速跳转
+            · 设置页新增网格列数、缩略图缓存管理
+            """
+        ]
+        if let text = table[version] { return text }
+        return "当前安装的是 \(version)（Build \(build)）。"
+    }
+
+    static func check() async -> Result {
+        var request = URLRequest(url: repoAPI)
+        request.timeoutInterval = 12
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return .failed }
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tag = object["tag_name"] as? String,
+                  var latest = parse(tag: tag) else { return .failed }
+            latest.notes = cleanNotes(object["body"] as? String ?? "")
+            let me = installed
+            // 先比构建号，构建号相同再比版本数字
+            if latest.build > me.build { return .newer(latest) }
+            if latest.build == me.build, latest.version.compare(me.version, options: .numeric) == .orderedDescending {
+                return .newer(latest)
+            }
+            return .current
+        } catch {
+            return .failed
+        }
+    }
+}
+
+/// 设置 › 关于 › 检查更新
+///
+/// 两种形态：
+/// - 已是最新：写这一版改了什么，不给下载按钮；
+/// - 仓库有新版本：写新版简介 + GitHub / 百度网盘两个下载入口。
+struct UpdateCheckSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var state: UpdateChecker.Result?
+    @State private var checking = false
+
+    private var currentText: String {
+        let me = UpdateChecker.installed
+        return "\(me.version)（Build \(me.build)）"
+    }
+
+    private var isNewer: Bool {
+        if case .newer = state { return true }
+        return false
+    }
+
+    /// 面板里那一段「更新了什么」
+    private var notesText: String? {
+        switch state {
+        case .newer(let release):
+            return release.notes.isEmpty ? "这一版的改动可以到 GitHub 发布页查看。" : release.notes
+        case .current:
+            let me = UpdateChecker.installed
+            return UpdateChecker.localNotes(version: me.version, build: me.build)
+        case .failed, .none:
+            return nil
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    VStack(spacing: 8) {
+                        if state == nil {
+                            ProgressView()
+                                .controlSize(.regular)
+                                .frame(height: 44)
+                        } else {
+                            Image(systemName: iconName)
+                                .font(.system(size: 40, weight: .regular))
+                                .foregroundStyle(iconTint)
+                                .frame(height: 44)
+                        }
+                        Text(titleText)
+                            .font(.system(size: 17, weight: .semibold))
+                            .multilineTextAlignment(.center)
+                        if !detailText.isEmpty {
+                            Text(detailText)
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                    }
+                    .padding(.top, 4)
+
+                    if let notesText {
+                        notesCard(notesText)
+                    }
+
+                    if isNewer {
+                        VStack(spacing: 10) {
+                            downloadButton("在 GitHub 下载",
+                                           system: "chevron.left.forwardslash.chevron.right",
+                                           url: UpdateChecker.githubDownload, filled: true)
+                            downloadButton("在百度网盘下载",
+                                           system: "externaldrive.badge.icloud",
+                                           url: UpdateChecker.panDownload, filled: false)
+                        }
+                        .padding(.top, 2)
+                    }
+
+                    if case .failed = state {
+                        Button {
+                            state = nil
+                            Task { await runCheck() }
+                        } label: {
+                            Text("重试")
+                                .font(.system(size: 15, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(Color.primary.opacity(0.07))
+                                )
+                        }
+                        .buttonStyle(PressDimStyle())
+                        .padding(.top, 2)
+                    }
+                }
+                .padding(.horizontal, 22)
+                .padding(.bottom, 26)
+                .frame(maxWidth: .infinity)
+            }
+            .safeAreaInset(edge: .bottom) {
+                Text("当前版本 \(currentText)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
+                    .background(alignment: .top) {
+                        // 用一条发丝线代替 .bar：.bar 是接近纯白的，
+                        // 铺在面板底部会在 Home 指示条那条露出白边
+                        VStack(spacing: 0) {
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.08))
+                                .frame(height: 0.5)
+                            Spacer(minLength: 0)
+                        }
+                        .allowsHitTesting(false)
+                    }
+            }
+            .navigationTitle("检查更新")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .task { await runCheck() }
+        }
+    }
+
+    /// 更新内容小框
+    private func notesCard(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(isNewer ? "新版更新内容" : "本版更新")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundStyle(.primary)
+                .lineSpacing(5)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        )
+    }
+
+    private var iconName: String {
+        switch state {
+        case .newer: return "arrow.down.circle.fill"
+        case .current: return "checkmark.circle.fill"
+        case .failed: return "wifi.exclamationmark"
+        case nil: return "arrow.triangle.2.circlepath"
+        }
+    }
+
+    private var iconTint: Color {
+        switch state {
+        case .newer: return .blue
+        case .current: return .green
+        case .failed: return .orange
+        case nil: return .secondary
+        }
+    }
+
+    private var titleText: String {
+        switch state {
+        case .newer(let release): return "发现新版本 \(release.display)"
+        case .current: return "已是最新版本"
+        case .failed: return "暂时获取不到版本信息"
+        case nil: return "正在检查…"
+        }
+    }
+
+    private var detailText: String {
+        switch state {
+        case .newer: return "你当前是 \(currentText)，可以从下面任意一处下载新包。"
+        case .current: return "你现在用的是最新一版。"
+        case .failed: return "可能没联网或网络受限。"
+        case nil: return ""
+        }
+    }
+
+    @ViewBuilder
+    private func downloadButton(_ title: String, system: String, url: URL, filled: Bool) -> some View {
+        Button {
+            UIApplication.shared.open(url)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: system).font(.system(size: 14, weight: .semibold))
+                Text(title).font(.system(size: 16, weight: .semibold))
+            }
+            .foregroundStyle(filled ? Color.white : Color.primary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
+            .background {
+                if filled {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.accentColor)
+                } else {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(PressDimStyle())
+    }
+
+    private func runCheck() async {
+        guard !checking else { return }
+        checking = true
+        let result = await UpdateChecker.check()
+        await MainActor.run {
+            withAnimation(.easeOut(duration: 0.2)) { state = result }
+            checking = false
+        }
+    }
+}
+
+/// 按下时轻微缩小、变暗，松手回弹——自绘按钮的按压反馈
+struct PressDimStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.82 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// 设置页整行按钮：按下时整行淡淡压暗，跟系统列表行一个手感
+struct RowPressButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.primary.opacity(configuration.isPressed ? 0.08 : 0))
+                    .padding(.horizontal, -12)
+                    .padding(.vertical, -9)
+                    .allowsHitTesting(false)
+            )
+            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+extension ButtonStyle where Self == RowPressButtonStyle {
+    static var tintedRow: RowPressButtonStyle { RowPressButtonStyle() }
 }

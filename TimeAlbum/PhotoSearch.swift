@@ -27,19 +27,28 @@ struct PhotoTags: Codable {
     }
 }
 
-/// 视觉识别搜索：物体/场景分类 + OCR 文字 + 日期地点，结果本地缓存
+/// 视觉识别搜索：物体/场景分类 + OCR 文字 + 日期地点，结果本地缓存。
+///
+/// 索引必须可中断、可续建：
+/// 以前点「取消」是把整个任务丢掉，下次进来 indexedCount 归零、从头再跑一遍；
+/// 而且识别过程跑在主线程上（同步 requestImage + Vision），一建索引整个界面就僵住。
+/// 现在按张落盘（每 8 张存一次）、取消只停任务不动数据，识别全部在后台线程完成。
 @MainActor
 final class PhotoSearch: ObservableObject {
     @Published var isIndexing = false
     @Published var indexedCount = 0
+    @Published var pendingCount = 0
     @Published var results: [(asset: PHAsset, tags: PhotoTags, kind: String)] = []
 
-    private let cacheKey = "TimeAlbum.search.cache.v1"
+    private let cacheKey = "TimeAlbum.search.cache.v2"
     private var cache: [String: PhotoTags] = [:]
+    private var indexTask: Task<Void, Never>?
 
     init() {
         loadCache()
     }
+
+    // MARK: - 缓存
 
     private func loadCache() {
         guard let data = UserDefaults.standard.data(forKey: cacheKey),
@@ -53,20 +62,81 @@ final class PhotoSearch: ObservableObject {
         }
     }
 
-    /// 对全部照片建立识别索引（首次较慢，之后走缓存）
-    func buildIndex(assets: [PHAsset]) async {
-        isIndexing = true
-        indexedCount = 0
-        let pending = assets.filter { cache[$0.localIdentifier] == nil }
-        for asset in pending {
-            let tags = await recognize(asset)
-            cache[asset.localIdentifier] = tags
-            indexedCount += 1
-            if indexedCount % 10 == 0 { saveCache() }
+    /// 刷新「还有多少张没索引」，搜索面板用它决定要不要显示「继续索引」
+    func refreshPending(assets: [PHAsset]) {
+        guard !isIndexing else { return }
+        pendingCount = assets.reduce(into: 0) { count, asset in
+            if cache[asset.localIdentifier] == nil { count += 1 }
         }
-        saveCache()
-        isIndexing = false
     }
+
+    /// 已经索引过的张数（顶部进度文案用）
+    func refreshIndexedCount(assets: [PHAsset]) {
+        guard !isIndexing else { return }
+        indexedCount = assets.reduce(into: 0) { count, asset in
+            if cache[asset.localIdentifier] != nil { count += 1 }
+        }
+    }
+
+    // MARK: - 建索引
+
+    /// 建索引（可续）：只处理还没缓存过的照片，已索引的跳过。
+    func startIndexing(assets: [PHAsset]) {
+        guard !isIndexing, !assets.isEmpty else { return }
+        let pending = assets.filter { cache[$0.localIdentifier] == nil }
+        guard !pending.isEmpty else { pendingCount = 0; return }
+
+        let alreadyDone = assets.count - pending.count
+        indexedCount = alreadyDone
+        pendingCount = pending.count
+        isIndexing = true
+
+        indexTask = Task { [weak self] in
+            guard let self else { return }
+            var processed = 0
+            var batch = 0
+            for asset in pending {
+                if Task.isCancelled { break }
+                let tags = await self.recognize(asset)
+                if Task.isCancelled { break }
+                self.cache[asset.localIdentifier] = tags
+                processed += 1
+                batch += 1
+                self.indexedCount = alreadyDone + processed
+                self.pendingCount = max(0, pending.count - processed)
+                // 每 8 张落盘一次：中途被杀 / 取消也最多丢 8 张的进度
+                if batch >= 8 {
+                    batch = 0
+                    self.saveCache()
+                }
+            }
+            self.saveCache()
+            self.isIndexing = false
+            self.indexTask = nil
+        }
+    }
+
+    /// 取消：只停任务，已经识别完的结果全部保留，下次接着建
+    func cancelIndexing() {
+        indexTask?.cancel()
+        indexTask = nil
+        isIndexing = false
+        saveCache()
+    }
+
+    /// 重建：清空缓存后重新开始（设置里手动触发）
+    func rebuild(assets: [PHAsset]) {
+        cancelIndexing()
+        cache.removeAll()
+        saveCache()
+        indexedCount = 0
+        pendingCount = assets.count
+        startIndexing(assets: assets)
+    }
+
+    var indexedTotal: Int { cache.count }
+
+    // MARK: - 搜索
 
     /// 搜索：先吃缓存，未索引的现场识别
     func search(query: String, in assets: [PHAsset]) async {
@@ -74,6 +144,7 @@ final class PhotoSearch: ObservableObject {
         guard !q.isEmpty else { results = []; return }
         var found: [(PHAsset, PhotoTags, String)] = []
         for asset in assets {
+            if Task.isCancelled { return }
             // `??` 是 autoclosure，右侧不能 await；先取缓存，未命中再异步识别
             let tags: PhotoTags
             if let cached = cache[asset.localIdentifier] {
@@ -85,11 +156,17 @@ final class PhotoSearch: ObservableObject {
             let m = tags.matches(q)
             if m.hit { found.append((asset, tags, m.kind)) }
         }
+        saveCache()
         results = found
     }
 
-    /// 识别单张：Vision 物体/场景分类 + OCR 文字 + 元数据
-    private func recognize(_ asset: PHAsset) async -> PhotoTags {
+    // MARK: - 识别
+
+    /// 识别单张：Vision 物体/场景分类 + OCR 文字 + 元数据。
+    ///
+    /// 整个方法 nonisolated：取图、分类、OCR 都不在主线程，
+    /// 建索引时列表滚动仍然跟手。
+    private nonisolated func recognize(_ asset: PHAsset) async -> PhotoTags {
         var tags = PhotoTags()
 
         // 元数据：日期 + 地点
@@ -102,14 +179,13 @@ final class PhotoSearch: ObservableObject {
         }
 
         // 取缩略图数据做识别（不必原图，省内存）
-        let image = requestImage(asset, target: CGSize(width: 640, height: 640))
-        guard let cg = image?.cgImage else { return tags }
+        guard let image = await Self.requestImage(asset, target: CGSize(width: 640, height: 640)),
+              let cg = image.cgImage else { return tags }
 
-        // 顺序执行两个识别任务，避免并发修改状态
-        let labels = await Self.classify(cg)
-        let texts = await Self.ocr(cg)
-        tags.objectLabels = labels
-        tags.recognizedText = texts
+        // 先分类再 OCR，逐个跑，避免两路同时抢 Vision 的内部队列
+        tags.objectLabels = await Self.classify(cg)
+        if Task.isCancelled { return tags }
+        tags.recognizedText = await Self.ocr(cg)
         return tags
     }
 
@@ -144,20 +220,27 @@ final class PhotoSearch: ObservableObject {
         return [p.locality, p.subLocality, p.name].compactMap { $0 }.joined(separator: " ")
     }
 
-    /// 同步取一张缩略图用于识别：isSynchronous = true 保证 requestImage 只回调一次，
-    /// 不会像 .opportunistic 那样多次回调导致 continuation 重复 resume 崩溃
-    private nonisolated func requestImage(_ asset: PHAsset, target: CGSize) -> UIImage? {
-        let opts = PHImageRequestOptions()
-        opts.deliveryMode = .highQualityFormat
-        opts.resizeMode = .fast
-        // 同步请求下不等待 iCloud 下载，否则会长时间阻塞；未下载的照片本轮跳过识别
-        opts.isNetworkAccessAllowed = false
-        opts.isSynchronous = true
-        var result: UIImage?
-        PHImageManager.default().requestImage(for: asset, targetSize: target,
-            contentMode: .aspectFill, options: opts) { img, _ in
-            if result == nil { result = img }
+    /// 异步取一张图用于识别。
+    /// 以前用的是 isSynchronous = true —— 那会在主线程上等 PhotoKit 解码，
+    /// 指数上千张时就是「一点搜索，整个 App 冻住」的元凶。
+    /// 这里改异步，只回一次（降级帧直接丢弃），不 blocking 调用线程。
+    private nonisolated static func requestImage(_ asset: PHAsset, target: CGSize) async -> UIImage? {
+        await withCheckedContinuation { continuation in
+            let once = ResumeOnce(continuation)
+            let opts = PHImageRequestOptions()
+            opts.deliveryMode = .highQualityFormat
+            opts.resizeMode = .fast
+            // 不等待 iCloud 下载，否则未本地化照片会把队列卡死
+            opts.isNetworkAccessAllowed = false
+            opts.isSynchronous = false
+            PHImageManager.default().requestImage(
+                for: asset, targetSize: target, contentMode: .aspectFill, options: opts
+            ) { img, info in
+                if let info, let degraded = info[PHImageResultIsDegradedKey] as? Bool, degraded {
+                    return
+                }
+                once.finish(img)
+            }
         }
-        return result
     }
 }

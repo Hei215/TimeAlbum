@@ -15,6 +15,8 @@ struct WelcomeView: View {
     @State private var page = 0
     @State private var appeared = false
     @State private var requesting = false
+    /// 翻页防抖：0.25 秒内重复点击只算一次，避免连点一下跨三屏
+    @State private var advancing = false
 
     /// 唯一强调色（系统蓝）
     private let accent = Color(red: 0.0, green: 0.478, blue: 1.0)
@@ -179,8 +181,8 @@ struct WelcomeView: View {
 
             switch index {
             case 0:
-                // 星光：从外面收进来，闪一下落位
-                SparkleGlyph(symbol: item.symbol, accent: accent, active: page == index)
+                // 一屏是所有照片堆在一起，下一秒按日期整理成时间线
+                GridToTimelineGlyph(accent: accent, active: page == index)
             case 1:
                 // 九宫格：一格一格铺开
                 GridGlyph(accent: accent, active: page == index)
@@ -195,7 +197,7 @@ struct WelcomeView: View {
                 LockGlyph(accent: accent, active: page == index)
             }
         }
-        .frame(height: 230)
+        .frame(height: 262)
     }
 
     private var footer: some View {
@@ -210,7 +212,10 @@ struct WelcomeView: View {
             }
 
             Button {
+                // 以前这里靠 withAnimation 推进 page，连点或动画没走完时点击会被丢掉，
+                // 表现就是「点继续没反应」。现在点击直接推进，动画只负责视觉过渡。
                 if isLast {
+                    guard !requesting else { return }
                     Task {
                         requesting = true
                         await photoManager.requestAuthorization()
@@ -218,9 +223,7 @@ struct WelcomeView: View {
                         finish()
                     }
                 } else {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                        page += 1
-                    }
+                    advance()
                 }
             } label: {
                 HStack(spacing: 8) {
@@ -240,6 +243,9 @@ struct WelcomeView: View {
                 .overlay {
                     Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8)
                 }
+                // 液态玻璃本身是个 UIView，点它边缘偶尔不往下传，
+                // 显式声明命中区，点击一定落在按钮上
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
             .disabled(requesting)
@@ -252,6 +258,16 @@ struct WelcomeView: View {
             }
         }
         .padding(.bottom, 16)
+    }
+
+    /// 翻页：立即生效，动画只是过渡；0.25 秒内的重复点击忽略
+    private func advance() {
+        guard !advancing else { return }
+        advancing = true
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.9)) {
+            page = min(items.count - 1, page + 1)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { advancing = false }
     }
 
     private func finish() {
@@ -460,5 +476,121 @@ private struct LockGlyph: View {
                 guard !Task.isCancelled else { return }
                 withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { squeeze = 1.0 }
             }
+    }
+}
+// MARK: - 第一屏：从「全都堆在一起」整理成时间线
+
+/// 一块「手机屏幕」里：先是所有照片密密麻麻堆在一起（没有分组、没有日期），
+/// 然后逐格散开、收成三列、格子同时放大，两段日期条淡入。
+/// 屏幕按真机比例画（120 × 250，约 1:2.08），顶部一颗灵动岛。
+private struct GridToTimelineGlyph: View {
+    let accent: Color
+    let active: Bool
+
+    @State private var organized = false
+
+    /// 18 格：密态 6 列 × 3 行，整理后 3 列 × 6 行
+    private let count = 18
+    private let denseCell: CGFloat = 14
+    private let denseGap: CGFloat = 3
+    private let tidyCell: CGFloat = 22
+    private let tidyGap: CGFloat = 10
+    private let groupGap: CGFloat = 14
+    private let screen = CGSize(width: 120, height: 250)
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(0..<count, id: \.self) { index in
+                RoundedRectangle(cornerRadius: organized ? 6 : 3, style: .continuous)
+                    .fill(fill(index))
+                    .frame(width: organized ? tidyCell : denseCell,
+                           height: organized ? tidyCell : denseCell)
+                    .position(organized ? tidyPoint(index) : densePoint(index))
+                    .animation(
+                        .spring(response: 0.5, dampingFraction: 0.8)
+                            .delay(Double(index) * 0.018),
+                        value: organized
+                    )
+            }
+
+            ForEach(0..<2, id: \.self) { group in
+                Capsule()
+                    .fill(accent.opacity(0.5))
+                    .frame(width: 40, height: 3.5)
+                    .position(barPoint(group))
+                    .opacity(organized ? 1 : 0)
+                    .animation(.easeOut(duration: 0.3).delay(0.55), value: organized)
+            }
+        }
+        .frame(width: screen.width, height: screen.height)
+        .overlay {
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1.4)
+        }
+        .overlay(alignment: .top) {
+            Capsule()
+                .fill(Color.primary.opacity(0.55))
+                .frame(width: 38, height: 10)
+                .padding(.top, 12)
+        }
+        .onAppear { start() }
+        .onChange(of: active) { _, isActive in
+            if isActive { start() } else { organized = false }
+        }
+    }
+
+    private func start() {
+        guard active else { return }
+        organized = false
+        if UIAccessibility.isReduceMotionEnabled {
+            organized = true
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            organized = true
+        }
+    }
+
+    private func densePoint(_ index: Int) -> CGPoint {
+        let col = CGFloat(index % 6), row = CGFloat(index / 6)
+        let blockW = 6 * denseCell + 5 * denseGap
+        let blockH = 3 * denseCell + 2 * denseGap
+        let x0 = (screen.width - blockW) / 2
+        let y0 = (screen.height - blockH) / 2
+        return CGPoint(
+            x: x0 + col * (denseCell + denseGap) + denseCell / 2,
+            y: y0 + row * (denseCell + denseGap) + denseCell / 2
+        )
+    }
+
+    private func tidyPoint(_ index: Int) -> CGPoint {
+        let col = CGFloat(index % 3), row = CGFloat(index / 3)
+        let blockW = 3 * tidyCell + 2 * tidyGap
+        let blockH = 6 * tidyCell + 5 * tidyGap + groupGap
+        let x0 = (screen.width - blockW) / 2
+        let y0 = (screen.height - blockH) / 2 - 6
+        let extra = row >= 3 ? groupGap : 0
+        return CGPoint(
+            x: x0 + col * (tidyCell + tidyGap) + tidyCell / 2,
+            y: y0 + row * (tidyCell + tidyGap) + extra + tidyCell / 2
+        )
+    }
+
+    private func barPoint(_ group: Int) -> CGPoint {
+        let blockW = 3 * tidyCell + 2 * tidyGap
+        let blockH = 6 * tidyCell + 5 * tidyGap + groupGap
+        let x0 = (screen.width - blockW) / 2
+        let y0 = (screen.height - blockH) / 2 - 6
+        let firstRowY = y0 + CGFloat(group) * (3 * tidyCell + 2 * tidyGap + groupGap)
+        return CGPoint(x: x0 + 20, y: firstRowY - 6)
+    }
+
+    private func fill(_ index: Int) -> LinearGradient {
+        let tones: [Double] = [0.62, 0.42, 0.30, 0.52, 0.22]
+        let base = tones[index % tones.count]
+        return LinearGradient(
+            colors: [accent.opacity(base), accent.opacity(base * 0.55)],
+            startPoint: .topLeading, endPoint: .bottomTrailing
+        )
     }
 }

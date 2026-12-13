@@ -8,8 +8,9 @@ struct ContentView: View {
     @StateObject private var photoManager = PhotoManager()
     @State private var navPath: [PhotoRoute] = []
     @Namespace private var photoNamespace
-    /// 分类栏玻璃融合用的命名空间
-    @Namespace private var categoryGlass
+    /// 前后台切换：从多任务回来时用它判断要不要重新读库
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var lastBackgroundAt: Date?
 
     /// 看图页路由（用 NavigationStack push，配合 iOS 18 原生缩放转场）
     ///
@@ -35,8 +36,15 @@ struct ContentView: View {
     // 多选状态
     @State private var selectMode = false
     @State private var selectedIDs: Set<String> = []
+    @State private var showAddToAlbum = false
     @State private var showMultiShare = false
-    @State private var showSearch = false
+    // 搜索改成原地展开：不弹层，顶栏那颗圆钮原地变成搜索胶囊
+    @State private var searchActive = false
+    @State private var searchQuery = ""
+    @State private var searchAssets: [PHAsset] = []
+    @State private var searchPreview: IdentifiableAsset?
+    @StateObject private var searchEngine = PhotoSearch()
+    @FocusState private var searchFocused: Bool
     @State private var multiShareItems: [Any] = []
     @State private var showMultiDeleteConfirm = false
     @State private var errorMessage: String?
@@ -47,16 +55,26 @@ struct ContentView: View {
     // 收藏角标：大图里收藏/取消后通过通知刷新，不用退出重进才更新
     @State private var favoriteIDs: Set<String> = FavoritesStore.load()
 
+    // 首次启动的四屏引导
+    @AppStorage(TAKeys.welcomeSeen) private var welcomeSeen = false
+    @State private var showWelcome = false
+
+    // 首次使用小引导：欢迎页看完后的第一次进相册自动播一遍
+    @AppStorage("TimeAlbum.coach.v230") private var coachSeen = false
+    @State private var showCoach = false
+    @State private var coachStep = 0
+
     // 分组总大小缓存：按需异步计算，避免读取照片库时同步遍历所有资源
     @State private var groupSizes: [String: Int64] = [:]
 
     // 滑动多选：记录拖动起点状态和已经经过的格子，避免来回滑动反复切换。
     @State private var selectionDragActive = false
     @State private var selectionAnchorID: String?
-    @State private var selectionDragVisited = Set<String>()
+    @State private var selectionBaseline = Set<String>()
     @State private var selectionDragShouldSelect = true
-    /// 本次拖动已判定为「竖向滚动」，直到抬手都不再抢手势
-    @State private var selectionDragRejected = false
+    @State private var selectionDragPoint: CGPoint?
+    @State private var selectionDragStart: CGPoint?
+    @State private var selectionAnchorIndex: Int?
     @State private var gridCellFrames: [String: CGRect] = [:]
 
     // 捏合缩放缩略图：列数 3~8
@@ -85,6 +103,21 @@ struct ContentView: View {
 
     @State private var visibleGroupID: String?
 
+    // 设置项
+    @AppStorage(TAKeys.columns) private var settingColumns = 5
+    @AppStorage(TAKeys.showDuration) private var showDuration = true
+    @AppStorage(TAKeys.splashSource) private var splashSource = 0
+    @AppStorage(TAKeys.splashAssetID) private var splashAssetID = ""
+    @AppStorage(TAKeys.splashEnabled) private var splashEnabled = true
+    @AppStorage(TAKeys.mainBlur) private var mainBlur = true
+    @AppStorage(TAKeys.mainSource) private var mainSource = 0
+    @AppStorage(TAKeys.mainAssetID) private var mainAssetID = ""
+
+    // 启动遮罩
+    @State private var showSplash = true
+
+    // 时间索引条拖动状态
+
     var body: some View {
         Group {
             switch photoManager.authorizationStatus {
@@ -107,8 +140,11 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showMultiShare) { ShareSheet(activityItems: multiShareItems) }
-        .sheet(isPresented: $showSearch) {
-            SearchView(photoManager: photoManager)
+        .fullScreenCover(item: $searchPreview) { wrapper in
+            SimplePhotoViewer(asset: wrapper.asset, onClose: { searchPreview = nil })
+        }
+        .sheet(isPresented: $showAddToAlbum) {
+            AddToAlbumSheet(assets: selectedAssets)
         }
         // 信息面板挂在 ContentView 根部，不继承 PhotoDetailView 的 zoom 转场。
         .sheet(item: $infoRequest) { request in
@@ -117,20 +153,46 @@ struct ContentView: View {
                 .presentationDragIndicator(.hidden)
                 .presentationCornerRadius(20)
         }
-        .confirmationDialog("移到最近删除？", isPresented: $showMultiDeleteConfirm, titleVisibility: .visible) {
+        // 用系统 alert：从中心弹出、有原生弹簧转场，按钮也是系统红色 destructive
+        .alert("移到最近删除？", isPresented: $showMultiDeleteConfirm) {
             Button("删除 \(selectedIDs.count) 张", role: .destructive) { deleteSelected() }
             Button("取消", role: .cancel) {}
         } message: {
             Text("照片会移到「最近删除」，可在回收站恢复。")
         }
-        .confirmationDialog("删除这一组？", isPresented: Binding(
+        .alert("删除这一组？", isPresented: Binding(
             get: { pendingDeleteGroupID != nil },
             set: { if !$0 { pendingDeleteGroupID = nil } }
-        ), titleVisibility: .visible) {
+        )) {
             Button("移到最近删除", role: .destructive) { deletePendingGroup() }
             Button("取消", role: .cancel) {}
         } message: {
             Text("整组照片会移到「最近删除」，可在回收站恢复。")
+        }
+        // 首次启动：等启动遮罩退场后再淡入四屏引导。
+        // 用整屏 overlay 而不是 fullScreenCover：cover 会被单独塞进一个
+        // presentation 容器，宽度偶尔不是屏幕宽度，导致左右切边；overlay 直接吃父视图尺寸。
+        .overlay {
+            if showWelcome {
+                WelcomeView(photoManager: photoManager) {
+                    welcomeSeen = true
+                    withAnimation(.easeInOut(duration: 0.3)) { showWelcome = false }
+                    // 欢迎页看完，紧接着把「怎么用」指一遍
+                    scheduleCoach(after: 0.9)
+                }
+                .transition(.opacity)
+                .zIndex(40)
+            }
+        }
+        .onChange(of: showSplash) { _, value in
+            guard !value, !welcomeSeen else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showWelcome = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .taShowWelcome)) { _ in
+            showWelcome = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .taShowCoach)) { _ in
+            restartCoach()
         }
         .alert("操作失败", isPresented: Binding(
             get: { errorMessage != nil },
@@ -141,10 +203,76 @@ struct ContentView: View {
             Text(errorMessage ?? "")
         }
         .animation(.spring(response: 0.3), value: selectMode)
-        .onAppear { favoriteIDs = FavoritesStore.load() }
+        .onAppear {
+            favoriteIDs = FavoritesStore.load()
+            gridColumns = settingColumns
+            if !splashEnabled { showSplash = false }
+            // 老版本存在本地的收藏，一次性写进系统相册
+            photoManager.migrateLocalFavoritesToSystemIfNeeded()
+            // 启动遮罩关掉的情况，onChange 不会触发，这里补一次
+            if !showSplash && !welcomeSeen {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showWelcome = true }
+            }
+            scheduleCoach(after: 1.4)
+        }
+        .onChange(of: settingColumns) { _, newValue in
+            withAnimation(.snappy(duration: 0.22)) { gridColumns = newValue }
+        }
+        // 启动遮罩：照片读完就淡出，最少停留 0.9 秒、最多 2 秒
+        .overlay {
+            if showSplash && splashEnabled {
+                SplashView(asset: splashBackdropAsset)
+                    .transition(.opacity)
+                    .zIndex(20)
+            }
+        }
+        .overlay {
+            GeometryReader { geo in
+                if showCoach {
+                    CoachMarkOverlay(steps: coachSteps(in: geo), index: $coachStep) {
+                        withAnimation(.easeOut(duration: 0.2)) { showCoach = false }
+                        coachSeen = true
+                    }
+                    .zIndex(60)
+                }
+            }
+            .allowsHitTesting(showCoach)
+        }
+        .task {
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            var ticks = 0
+            while showSplash && ticks < 11 {
+                if !photoManager.groups.isEmpty { break }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                ticks += 1
+            }
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            hideSplash()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .favoritesChanged)) { _ in
             favoriteIDs = FavoritesStore.load()
         }
+        // 编辑保存后立刻重读一次，网格马上能看到新照片
+        .onReceive(NotificationCenter.default.publisher(for: .photosSaved)) { _ in
+            Task {
+                await photoManager.loadPhotos()
+                await photoManager.loadAlbums()
+            }
+        }
+        #if DEBUG
+        // 调试钩子：TA_TAB=albums|settings|trash 直接落到指定标签页（模拟器点不动液态玻璃底栏）
+        .task {
+            let v = ProcessInfo.processInfo.environment["TA_TAB"] ?? ""
+            guard !v.isEmpty else { return }
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            switch v {
+            case "albums": selectedTab = 1
+            case "trash": selectedTab = 2
+            case "settings": selectedTab = 3
+            default: break
+            }
+        }
+        #endif
         // 切换标签时退出多选，避免多选状态残留到别的 tab
         .onChange(of: selectedTab) { _, newValue in
             if newValue != 0 {
@@ -153,6 +281,90 @@ struct ContentView: View {
                 navPath.removeAll()
             }
         }
+    }
+
+    /// 小引导的四个落点。位置按屏幕比例给：
+    /// 顶栏日期胶囊、第一张缩略图、底栏「相簿」「设置」。
+    private func coachSteps(in geo: GeometryProxy) -> [CoachStep] {
+        let top = max(geo.safeAreaInsets.top, 47)
+        let w = UIScreen.main.bounds.width
+        let h = UIScreen.main.bounds.height
+        var steps: [CoachStep] = [
+            CoachStep(id: 0, title: "换分组",
+                     message: "点这里切换「日 / 月 / 年 / 全部」，照片会按对应的时间粒度重新分组。",
+                     anchor: CGPoint(x: w * 0.22, y: top + 22), size: CGSize(width: 172, height: 54)),
+            CoachStep(id: 1, title: "长按进多选",
+                     message: "长按照片进入多选，然后横着划可以连续选中一整行；竖着划仍然是正常滚动。",
+                     anchor: CGPoint(x: w * 0.10, y: top + 142), size: CGSize(width: 80, height: 80)),
+            CoachStep(id: 2, title: "相簿",
+                     message: "这里的相簿和系统「照片」是同一份，收藏、自建相簿都在。",
+                     anchor: CGPoint(x: w * 0.375, y: h - 60), size: CGSize(width: 96, height: 66)),
+            CoachStep(id: 3, title: "设置",
+                     message: "外观、启动页、网格列数、缩略图缓存都在这儿调。",
+                     anchor: CGPoint(x: w * 0.82, y: h - 60), size: CGSize(width: 96, height: 66))
+        ]
+        // 只给了部分照片权限时，权限相关的引导先不打扰
+        if photoManager.authorizationStatus == .denied {
+            steps = Array(steps.prefix(1))
+        }
+        return steps
+    }
+
+    /// 设置里点了「重看操作提示」：先退出设置、回到相册首屏，再从头播一遍小指导。
+    /// 不切页的话遮罩会盖在设置页上，圈出来的位置全是错的。
+    private func restartCoach() {
+        exitSelectMode()
+        navPath = .init()
+        selectedTab = 0
+        coachStep = 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            withAnimation(.easeIn(duration: 0.2)) { showCoach = true }
+        }
+    }
+
+    private func scheduleCoach(after delay: TimeInterval) {
+        guard !coachSeen, welcomeSeen, !showWelcome, !showCoach else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard !coachSeen, !showWelcome, !showCoach,
+                  photoManager.authorizationStatus != .notDetermined else { return }
+            coachStep = 0
+            withAnimation(.easeIn(duration: 0.25)) { showCoach = true }
+        }
+    }
+
+    /// 主界面背景底图：设置里选了「自定义图片」就用那张，否则用最近一张照片
+    private var mainBackdropAsset: PHAsset? {
+        if mainSource == 1, !mainAssetID.isEmpty,
+           let custom = PHAsset.fetchAssets(withLocalIdentifiers: [mainAssetID], options: nil).firstObject {
+            return custom
+        }
+        return photoManager.allAssets.first
+    }
+
+    /// 多选里的照片（按选中顺序无所谓，PhotoKit 只认 asset）
+    private var selectedAssets: [PHAsset] {
+        guard !selectedIDs.isEmpty else { return [] }
+        var result: [PHAsset] = []
+        for group in photoManager.groups {
+            for asset in group.assets where selectedIDs.contains(asset.localIdentifier) {
+                result.append(asset)
+            }
+        }
+        return result
+    }
+
+    /// 启动遮罩的底图：设置里选了「自定义图片」就用那张，否则用最近一张照片
+    private var splashBackdropAsset: PHAsset? {
+        if splashSource == 1, !splashAssetID.isEmpty,
+           let custom = PHAsset.fetchAssets(withLocalIdentifiers: [splashAssetID], options: nil).firstObject {
+            return custom
+        }
+        return photoManager.allAssets.first
+    }
+
+    private func hideSplash() {
+        guard showSplash else { return }
+        withAnimation(.easeOut(duration: 0.52)) { showSplash = false }
     }
 
     /// 大图页的数据源：优先用缓存的扁平列表；后台刷新时缓存可能刚好为空，
@@ -214,43 +426,114 @@ struct ContentView: View {
             .tag(1)
 
             NavigationStack {
+                // 标题由 TrashView 自己管（多选时要变成「已选 N 项」）
                 TrashView(photoManager: photoManager)
-                    .navigationTitle("最近删除")
-                    .navigationBarTitleDisplayMode(.inline)
             }
             .tabItem { Label("回收站", systemImage: "trash") }
             .badge(photoManager.trashedPhotos.count)
             .tag(2)
+
+            NavigationStack {
+                SettingsView()
+            }
+            .tabItem { Label("设置", systemImage: "gearshape") }
+            .tag(3)
         }
-        .tabBarMinimizeBehavior(.onScrollDown)
+        // 系统一旦判定下滑就立刻收，没有灵敏度阈值可调；
+        // 干脆常驻，避免「刚滑一下就没了」。
+        .tabBarMinimizeBehavior(.never)
         .task {
             // 首屏兜底：权限已存在但根节点 .task 错过时机时，也要主动读取一次。
             if photoManager.groups.isEmpty {
                 await photoManager.loadPhotos()
             }
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["TA_OPEN_SEARCH"] == "1" {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                openSearch()
+            }
+            #endif
         }
         .onAppear { rebuildDisplayGroups() }
         .onChange(of: groupMode) { _, _ in rebuildDisplayGroups() }
         .onChange(of: photoManager.groupsVersion) { _, _ in rebuildDisplayGroups() }
+        // 从后台回来：重查授权、重读照片库。
+        // 之前没有任何前后台处理，App 在后台待久了被系统回收照片缓存之后，
+        // 切回来就停在「加载中」的白屏上 —— 那一页的 .task 只在首次出现时跑过，
+        // 回前台不会重新触发，除非手动下拉刷新。
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                lastBackgroundAt = Date()
+            case .active:
+                Task { await resumeAfterBackground() }
+            default:
+                break
+            }
+        }
     }
 
     // MARK: - 相册 tab 内容
     @ViewBuilder
     private var albumPage: some View {
-        photoGrid
-            .overlay(alignment: .bottom) {
-                if selectMode {
-                    multiSelectBar
-                        .padding(.horizontal, 16)
-                        // 让出系统底栏的高度，不要把多选栏压在 TabView 上
-                        .padding(.bottom, 88)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else if !photoManager.groups.isEmpty {
-                    categoryBar
-                        .padding(.bottom, 88)
-                        .transition(.opacity)
+        // 模糊背景必须放在这一页的内部 ZStack 最底层：
+        // TabView 每页自带不透明的 systemBackground，挂在外层 .background 上会被整层盖掉。
+        ZStack(alignment: .bottom) {
+            MainBlurBackground(asset: mainBackdropAsset)
+                .ignoresSafeArea()
+            if searchActive {
+                searchPage
+            } else {
+            photoGrid
+                .overlay(alignment: .bottom) {
+                    if selectMode {
+                        multiSelectBar
+                            .padding(.horizontal, 14)
+                            // 多选时底部标签栏会收起，这条工具条就是最底下的东西，
+                            // 只需留一点安全区呼吸，不再让 88pt 的 TabView 高度把它顶上去。
+                            .padding(.bottom, 10)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
             }
+        }
+            // 多选时、或者已经进到全屏大图时，把「相册 / 相簿 / 回收站」整条底栏收掉。
+            // 这里用 navPath 判断而不是只靠 PhotoDetailView 里的 .toolbar(.hidden)，
+            // 因为 iOS 26 的 TabView 在 zoom 转场期间会把手势里的隐藏丢掉，底栏会闪回来。
+            .toolbar(selectMode || !navPath.isEmpty ? .hidden : .visible, for: .tabBar)
+    }
+
+    /// 从后台回到前台：重查权限状态，必要的时候重读照片库。
+    /// 回来时列表还是空 / 在后台待久了，就整份重读；只切一下（<20 秒）不折腾。
+    private func resumeAfterBackground() async {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status != photoManager.authorizationStatus {
+            photoManager.authorizationStatus = status
+        }
+        guard status == .authorized || status == .limited else { return }
+
+        let away = lastBackgroundAt.map { Date().timeIntervalSince($0) } ?? .greatestFiniteMagnitude
+        lastBackgroundAt = nil
+        if photoManager.groups.isEmpty || away > 20 {
+            await photoManager.loadPhotos()
+            await photoManager.loadTrash()
+            await photoManager.loadAlbums()
+        }
+    }
+
+    /// 读库期间的骨架网格：宁可显示灰块，也不要一片纯白让人以为卡死了
+    private var skeletonGrid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 4), spacing: 2) {
+            ForEach(0..<48, id: \.self) { _ in
+                Rectangle()
+                    .fill(Color.secondary.opacity(0.10))
+                    .aspectRatio(1, contentMode: .fill)
+            }
+        }
+        .padding(.horizontal, 2)
+        .padding(.top, 60)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .allowsHitTesting(false)
     }
 
     /// 按分类栏的粒度把「按天分组」重新聚合：
@@ -303,14 +586,19 @@ struct ContentView: View {
 
     // MARK: - 多选底部药丸栏（系统玻璃材质）
     private var multiSelectBar: some View {
+        // 每个按钮的 label 都撑满整条药丸的高度和四分之一宽度，并显式给 contentShape，
+        // 这样点在图标旁边、图标上方、按钮之间的空白都能命中，也不会穿透到底下的照片格子。
+        // 之前 label 只有一个 VStack（图标+文字那么大），能点的区域约 30×40pt，必须"精准点"。
         HStack(spacing: 0) {
             Button { exitSelectMode() } label: {
                 VStack(spacing: 4) {
                     Image(systemName: "xmark").font(.title3)
                     Text("取消").font(.caption2)
                 }
+                .multiSelectHitArea()
             }
-            Spacer()
+            .buttonStyle(.plain)
+
             Button { shareSelected() } label: {
                 VStack(spacing: 4) {
                     if isPreparingShare {
@@ -320,28 +608,43 @@ struct ContentView: View {
                     }
                     Text(isPreparingShare ? "准备中" : "分享").font(.caption2)
                 }
+                .multiSelectHitArea()
             }
+            .buttonStyle(.plain)
             .disabled(selectedIDs.isEmpty || isPreparingShare)
-            Spacer()
+
+            Button { showAddToAlbum = true } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "folder.badge.plus").font(.title3)
+                    Text("加入相簿").font(.caption2)
+                }
+                .multiSelectHitArea()
+            }
+            .buttonStyle(.plain)
+            .disabled(selectedIDs.isEmpty)
+
             Button { showMultiDeleteConfirm = true } label: {
                 VStack(spacing: 4) {
                     Image(systemName: "trash").font(.title3)
                     Text("删除").font(.caption2)
                 }
                 .foregroundStyle(.red)
+                .multiSelectHitArea()
             }
+            .buttonStyle(.plain)
             .disabled(selectedIDs.isEmpty)
         }
         .frame(height: 64)
-        .padding(.horizontal, 24)
+        .contentShape(Capsule())
+        .padding(.horizontal, 12)
         .liquidGlass(Capsule(), interactive: true)
     }
 
     // MARK: - 照片网格（按天分段）
     private var photoGrid: some View {
         Group {
-            if photoManager.isLoading && photoManager.groups.isEmpty {
-                ProgressView("正在读取照片…")
+            if photoManager.groups.isEmpty && (photoManager.isLoading || !photoManager.hasLoadedOnce) {
+                skeletonGrid
             } else if photoManager.groups.isEmpty {
                 VStack(spacing: 14) {
                     Image(systemName: "photo.stack").font(.system(size: 48)).foregroundStyle(.secondary)
@@ -353,10 +656,12 @@ struct ContentView: View {
                 // 这样不管列数怎么变，每张图都是精确正方形，不会被拉伸。
                 GeometryReader { geo in
                     let usableWidth = max(1, geo.size.width - 4)
+                    ScrollViewReader { scrollProxy in
                     ScrollView {
                         LazyVStack(spacing: 26) {
                             ForEach(groupedPhotos) { group in
                                 daySection(group, totalWidth: usableWidth)
+                                    .id(group.id)
                                     .background {
                                         GeometryReader { proxy in
                                             Color.clear.preference(
@@ -370,8 +675,21 @@ struct ContentView: View {
                         .padding(.horizontal, 2)
                         .padding(.top, 6)
                         .padding(.bottom, 170)
+                        // 划选用的 UIKit 手势桥，挂在滚动视图上（见文件末尾）。
+                        // 它自己不带任何画面，只是一个挂载点。
+                        .background {
+                            SelectionPanBridge(
+                                isEnabled: selectMode,
+                                onBegan: { point in beginSelectionDrag(atScreenPoint: point) },
+                                onChanged: { point in updateSelectionDrag(at: point) },
+                                onEnded: { endSelectionDrag() }
+                            )
+                            .frame(width: 0, height: 0)
+                        }
                     }
                     .coordinateSpace(name: "albumScroll")
+                    // 右侧只留系统自带那根滚动滑块
+                    .scrollIndicators(.visible)
                     // 拖选时格子和手指都用这一套坐标系，滚动时两边同步位移，
                     // 不会再出现「点在上半屏、选中下半屏」的错位。
                     .coordinateSpace(name: "albumGrid")
@@ -391,13 +709,17 @@ struct ContentView: View {
                     // ② 滚动内容自动让出这段高度，而不是被一条硬边切断；
                     // ③ 内容从玻璃胶囊底下穿过去滚动，和系统「照片」一致。
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        albumTopBar
-                            .padding(.top, 4)
-                            .background(alignment: .top) {
-                                // 渐隐背景往上铺到状态栏底下，状态栏和顶栏是同一块底色
-                                topBarFade.ignoresSafeArea(edges: .top)
-                            }
+                        VStack(spacing: 0) {
+                            albumTopBar
+                            limitedAccessBanner
+                        }
+                        .padding(.top, 4)
+                        .background(alignment: .top) {
+                            // 渐隐背景往上铺到状态栏底下，状态栏和顶栏是同一块底色
+                            topBarFade.ignoresSafeArea(edges: .top)
+                        }
                     }
+                    }   // ScrollViewReader
                 }
             }
         }
@@ -418,65 +740,208 @@ struct ContentView: View {
 
     // MARK: - 顶部浮动工具条 + 底部分类栏
 
+    // MARK: - 原地搜索
+
+    /// 顶栏里的搜索胶囊：点搜索按钮后原地长出来，不弹层
+    private var searchBarRow: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.secondary)
+                TextField("搜图中物体 / 文字 / 日期地点", text: $searchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15))
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .focused($searchFocused)
+                    .submitLabel(.search)
+                if !searchQuery.isEmpty {
+                    Button {
+                        searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .frame(maxWidth: .infinity)
+            .liquidGlass(Capsule(), interactive: true)
+            .overlay {
+                Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
+            }
+            .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+
+            Button {
+                closeSearch()
+            } label: {
+                Text("取消")
+                    .font(.system(size: 15, weight: .medium))
+                    .padding(.horizontal, 4)
+                    .frame(height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .transition(.opacity)
+        }
+    }
+
+    /// 搜索结果页：顶栏照样在，下面直接换成结果
+    private var searchPage: some View {
+        ScrollView {
+            SearchResultsPane(search: searchEngine,
+                              allAssets: searchAssets,
+                              query: $searchQuery,
+                              onSelect: { asset in
+                                  searchFocused = false
+                                  searchPreview = IdentifiableAsset(asset)
+                              },
+                              onCancelIndex: { searchEngine.cancelIndexing() },
+                              onContinueIndex: { searchEngine.startIndexing(assets: searchAssets) })
+                .padding(.bottom, 140)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .onChange(of: searchQuery) { _, new in
+            Task { await searchEngine.search(query: new, in: searchAssets) }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            albumTopBar
+                .padding(.top, 4)
+                .background(alignment: .top) {
+                    topBarFade.ignoresSafeArea(edges: .top)
+                }
+        }
+    }
+
+    private func openSearch() {
+        var arr: [PHAsset] = []
+        for g in photoManager.groups { arr.append(contentsOf: g.assets) }
+        searchAssets = arr
+        searchQuery = ""
+        withAnimation(.easeOut(duration: 0.2)) { searchActive = true }
+        // 等展开动画走完再聚焦，键盘不会跟动画打架
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { searchFocused = true }
+
+        searchEngine.refreshIndexedCount(assets: arr)
+        searchEngine.refreshPending(assets: arr)
+        // 第一次用（一张都没索引过）自动开建；断点续建交给用户点「继续索引」，
+        // 免得每次打开搜索都把上次中断的任务静默重跑一遍
+        if searchEngine.indexedTotal == 0 {
+            searchEngine.startIndexing(assets: arr)
+        }
+    }
+
+    private func closeSearch() {
+        searchFocused = false
+        searchQuery = ""
+        // 关掉搜索就停掉索引（进度已按 8 张落盘，下次从断点继续）
+        searchEngine.cancelIndexing()
+        withAnimation(.easeOut(duration: 0.2)) { searchActive = false }
+    }
+
     /// 顶部工具条：日期与右侧按钮统一为同一种圆形/胶囊玻璃，带细轮廓与淡投影。
     private var albumTopBar: some View {
         HStack(spacing: 8) {
-            if selectMode {
-                // 多选态：整条宽度合并成一颗胶囊
-                HStack(spacing: 12) {
-                    Button("取消") { exitSelectMode() }
-                    Spacer(minLength: 0)
+            if searchActive {
+                searchBarRow
+            } else if selectMode {
+                // 多选态：不再是一整条大胶囊，改成左右两颗独立的液态玻璃按钮，
+                // 中间只留「已选 N 张」这行字，跟系统照片的多选态观感更接近。
+                HStack(spacing: 10) {
+                    Button { exitSelectMode() } label: {
+                        Text("取消")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 18)
+                            .frame(height: 44)
+                        .liquidGlass(Capsule(), interactive: true)
+                        .overlay {
+                            Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
+                        }
+                        .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer(minLength: 4)
+
                     Text("已选 \(selectedIDs.count) 张")
                         .font(.subheadline.weight(.semibold))
-                    Spacer(minLength: 0)
-                    Button("全选") {
-                        selectedIDs = Set(photoManager.groups.flatMap { $0.assets.map { $0.localIdentifier } })
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+
+                    Spacer(minLength: 4)
+
+                    Button { toggleSelectAll() } label: {
+                        Text(allIdsSelected ? "取消全选" : "全选")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 16)
+                            .frame(height: 44)
+                            .liquidGlass(Capsule(), interactive: true)
+                            .overlay {
+                                Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
+                            }
+                            .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                            .contentShape(Capsule())
                     }
+                    .buttonStyle(.plain)
                 }
-                .font(.subheadline)
-                .padding(.horizontal, 18)
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .liquidGlass(Capsule(), interactive: true)
-                .overlay {
-                    Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
-                }
-                .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
             } else {
                 // 时间：与右侧按钮同一套材质、同一高度
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(visibleGroup.map { sectionTitle(for: $0) } ?? "")
-                        .font(.system(size: 20, weight: .bold))
-                    Text(visibleGroup?.weekday ?? "")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
+                // 点一下循环切换 日 → 月 → 年 → 全部（替代原来底部那排「年 月 日 全部」）
+                Button { cycleGroupMode() } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(groupMode.rawValue)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(Color.accentColor))
+                            .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
+                        Text(visibleGroup.map { sectionTitle(for: $0) } ?? "")
+                            .font(.system(size: 20, weight: .bold))
+                        if groupMode == .day {
+                            Text(visibleGroup?.weekday ?? "")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .padding(.horizontal, 16)
+                    .frame(height: 44)
+                    .liquidGlass(Capsule(), interactive: true)
+                    .overlay {
+                        Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
+                    }
+                    .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
                 }
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .padding(.horizontal, 16)
-                .frame(height: 44)
-                .liquidGlass(Capsule())
-                .overlay {
-                    Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
-                }
-                .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                .buttonStyle(.plain)
 
                 Spacer(minLength: 6)
 
                 // 搜索 / 刷新 / 选择：统一圆形玻璃按钮
-                HStack(spacing: 8) {
-                    CircleGlassButton(system: "magnifyingglass", size: 44) {
-                        showSearch = true
-                    }
-                    CircleGlassButton(system: "arrow.clockwise", size: 44) {
-                        Task {
-                            await photoManager.loadPhotos()
-                            await photoManager.loadTrash()
-                            await photoManager.loadAlbums()
+                // 三颗放进同一个 GlassEffectContainer：玻璃状态由系统统一管理，
+                // 以前各自独立挂 interactive 玻璃，反复点几次后系统手势会残留，
+                // 表现就是「点一会儿后右上角按钮点不动了」。
+                LiquidGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        CircleGlassButton(system: "magnifyingglass", size: 44) {
+                            openSearch()
                         }
-                    }
-                    CircleGlassButton(system: "checkmark.circle", size: 44) {
-                        enterSelectMode(with: nil)
+                        CircleGlassButton(system: "arrow.clockwise", size: 44) {
+                            Task {
+                                await photoManager.loadPhotos()
+                                await photoManager.loadTrash()
+                                await photoManager.loadAlbums()
+                            }
+                        }
+                        CircleGlassButton(system: "checkmark.circle", size: 44) {
+                            enterSelectMode(with: nil)
+                        }
                     }
                 }
             }
@@ -484,6 +949,70 @@ struct ContentView: View {
         .padding(.horizontal, 12)
         .padding(.top, 2)
         .padding(.bottom, 8)
+        // 整条工具条都要吃掉点击：以前按钮之间的空白没有命中区，
+        // 点「搜索 / 选择」时手指稍偏就会穿透到底下的照片上（误进大图）
+        .background(Color.clear.contentShape(Rectangle()))
+        .contentShape(Rectangle())
+    }
+
+    /// 「部分照片」权限的补充入口。
+    /// 系统只给了有限访问时，用户以为照片丢了；这里常驻一条，
+    /// 点一下就能调起系统的照片选择面板，把更多照片加进来。
+    @ViewBuilder
+    private var limitedAccessBanner: some View {
+        if photoManager.authorizationStatus == .limited {
+            Button { presentLimitedPicker() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "photo.badge.plus")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("当前只能看到部分照片 · 点这里选择更多")
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                }
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .liquidGlass(Capsule(), interactive: true)
+                .overlay {
+                    Capsule().strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.6)
+                }
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
+        }
+    }
+
+    /// 调起系统的「选择更多照片」面板
+    private func presentLimitedPicker() {
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }),
+            let window = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first,
+            let root = window.rootViewController else { return }
+        var top = root
+        while let presented = top.presentedViewController { top = presented }
+        PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: top) { _ in
+            Task {
+                await photoManager.loadPhotos()
+                await photoManager.loadAlbums()
+                await photoManager.loadTrash()
+            }
+        }
+    }
+
+    /// 点日期胶囊：日 → 月 → 年 → 全部 → 日 循环
+    private func cycleGroupMode() {
+        let order: [GroupMode] = [.day, .month, .year, .all]
+        guard let idx = order.firstIndex(of: groupMode) else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.snappy(duration: 0.26)) {
+            groupMode = order[(idx + 1) % order.count]
+        }
     }
 
     /// 顶部渐隐：只负责让滚动内容自然淡出。
@@ -491,8 +1020,8 @@ struct ContentView: View {
     private var topBarFade: some View {
         LinearGradient(
             stops: [
-                .init(color: Color(uiColor: .systemBackground), location: 0),
-                .init(color: Color(uiColor: .systemBackground).opacity(0.88), location: 0.6),
+                .init(color: Color(uiColor: .systemBackground).opacity(0.62), location: 0),
+                .init(color: Color(uiColor: .systemBackground).opacity(0.36), location: 0.55),
                 .init(color: Color(uiColor: .systemBackground).opacity(0), location: 1)
             ],
             startPoint: .top,
@@ -517,43 +1046,6 @@ struct ContentView: View {
         if candidate != visibleGroupID { visibleGroupID = candidate }
     }
 
-    /// 底部分类栏（对应录屏里「2026 11 23 日记 分组 紧密」那条）
-    private var categoryBar: some View {
-        // 每一格都是独立的原生液态玻璃，并且都放进同一个 GlassEffectContainer：
-        // 选中项用 tint 上色、其余保持透明玻璃，切换时玻璃会像系统分段控件那样
-        // 「流动」过去。之前是一块整体玻璃 + 里面贴一个蓝色实心胶囊，
-        // 那只是磨砂塑料板上贴色块，不是液态玻璃。
-        LiquidGlassGroup(spacing: 2) {
-            HStack(spacing: 2) {
-                ForEach(GroupMode.allCases) { mode in
-                    let selected = groupMode == mode
-                    Button {
-                        withAnimation(.snappy(duration: 0.24)) { groupMode = mode }
-                    } label: {
-                        Text(mode.rawValue)
-                            .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                            .foregroundStyle(selected ? Color.white : Color.primary.opacity(0.78))
-                            .frame(minWidth: 40)
-                            .frame(height: 32)
-                            .padding(.horizontal, 5)
-                            .liquidGlass(Capsule(),
-                                         tint: selected ? Color.accentColor : nil,
-                                         interactive: true)
-                            .liquidGlassID("mode-\(mode.rawValue)", in: categoryGlass)
-                            .overlay {
-                                Capsule()
-                                    .strokeBorder(Color.primary.opacity(selected ? 0 : 0.08),
-                                                  lineWidth: 0.6)
-                            }
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
-        .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
-    }
-
     private func daySection(_ group: PhotoDayGroup, totalWidth: CGFloat) -> some View {
         let cols = displayColumns
         let spacing: CGFloat = 1.5
@@ -565,6 +1057,9 @@ struct ContentView: View {
             // 第一组不再隐藏，与系统照片一致（顶栏显示当前组，列表显示完整分组信息）。
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(sectionTitle(for: group)).font(.title3.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .fixedSize(horizontal: false, vertical: true)
                 if groupMode == .day {
                     Text(group.weekday).font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -579,12 +1074,11 @@ struct ContentView: View {
                             selectedIDs.formUnion(ids)
                         }
                     } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: allSelected ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(allSelected ? Color.blue : Color.secondary)
-                            Text(allSelected ? "取消全选" : "全选")
-                                .font(.subheadline)
-                        }
+                        Image(systemName: allSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.body)
+                            .foregroundStyle(allSelected ? Color.blue : Color.secondary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -636,10 +1130,15 @@ struct ContentView: View {
             // 数据刷新也重建网格，删除后不保留旧 cell 的画面。
             .id("\(group.id)-\(cols)-\(photoManager.groupsVersion)")
         }
-        // 总大小按需在后台算，缓存到 groupSizes；不阻塞照片库读取和滚动
-        .task(id: "\(group.id)-\(photoManager.groupsVersion)") {
-            let bytes = await Self.computeGroupSize(group.assets)
-            // `.task` 继承 MainActor，回到主线程后直接写缓存
+        // 总大小按需算，且结果跨刷新复用（PhotoSizeCache 内部带缓存）。
+        // 以前这里的 id 带着 groupsVersion，照片库一变就把每一组重新统计一遍，
+        // 那是「划着划着突然卡一下」的主要来源之一。
+        .task(id: "\(group.id)-\(group.assets.count)") {
+            if let hit = groupSizes[group.id], hit > 0 { return }
+            let bytes = await PhotoSizeCache.shared.size(
+                key: "\(group.id)-\(group.assets.count)",
+                assets: group.assets
+            )
             groupSizes[group.id] = bytes
         }
     }
@@ -684,45 +1183,51 @@ struct ContentView: View {
                     GeometryReader { proxy in
                         Color.clear.preference(
                             key: GridCellFramesKey.self,
-                            // 和手势用同一个命名坐标系，滚动时两边一起位移
-                            value: [asset.localIdentifier: proxy.frame(in: .named("albumGrid"))]
+                            // 用全局坐标：划选手势来自 UIKit 的 UIPanGestureRecognizer，
+                            // 它的触点也用窗口坐标，两边同一套参考系才不会错位。
+                            value: [asset.localIdentifier: proxy.frame(in: .global)]
                         )
                     }
                 }
-                // 多选时用 simultaneousGesture：横着拖 → 选行；竖着拖 → 照常滚动列表，
-                // 不会因为手指压在缩略图上就滚不动，也不会顺手误选一片。
-                .simultaneousGesture(selectionDragGesture(for: asset))
+            // 多选的划选手势不再挂在每个格子上。
+            // 以前把 DragGesture 挂在缩略图里：手指压在照片上时，这个拖动手势
+            // 和 ScrollView 的 pan 互相抢，系统判给谁是不确定的，表现就是
+            // 「多选后压在照片上怎么都滑不动，只有滑空白区才会滚」。
+            // 现在改成一个 UIKit 的 UIPanGestureRecognizer 挂在滚动视图本身，
+            // 在 shouldBegin 里判方向：横向才由它接管，竖向整次放弃、还给系统滚动。
         } else {
-            Button {
-                // 长按已经进入多选时，手指抬起不要再顺手 push 一张大图
-                guard !selectMode else { return }
-                openPhoto(asset, in: group)
-            } label: {
-                face
-            }
-            .buttonStyle(.plain)
-            // 长按 = 进入多选并勾上这一张，并给一次触感反馈
-            .onLongPressGesture(minimumDuration: 0.32, maximumDistance: 14) {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                    enterSelectMode(with: asset.localIdentifier)
+            // 这里原来用 Button + onLongPressGesture：Button 自己的点击手势会吃掉长按，
+            // 在 ScrollView / LazyVGrid 里尤其明显，所以「长按选中」一直不生效。
+            // 改成纯手势：轻点进大图，长按进入多选（0.35s 起手，给一次触感）。
+            face
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard !selectMode else { return }
+                    openPhoto(asset, in: group)
                 }
-            }
-            // 转场源也声明成圆角，放大那一瞬间不会先出现一个方角再变圆
-            .matchedTransitionSource(id: asset.localIdentifier, in: photoNamespace) { source in
-                source.clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-            }
+                .onLongPressGesture(minimumDuration: 0.35, maximumDistance: 16) {
+                    guard !selectMode else { return }
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                        enterSelectMode(with: asset.localIdentifier)
+                    }
+                }
+                // 转场源也声明成圆角，放大那一瞬间不会先出现一个方角再变圆
+                .matchedTransitionSource(id: asset.localIdentifier, in: photoNamespace) { source in
+                    source.clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                }
         }
     }
 
     private func thumbnailFace(asset: PHAsset, size: CGFloat) -> some View {
         let isSelected = selectedIDs.contains(asset.localIdentifier)
         let isLive = asset.mediaSubtypes.contains(.photoLive)
-        let isFavorite = favoriteIDs.contains(asset.localIdentifier)
+        // 直接用系统「照片」里的收藏状态，App 里收藏 = 系统里收藏
+        let isFavorite = asset.isFavorite || favoriteIDs.contains(asset.localIdentifier)
         let isVideo = asset.mediaType == .video
 
         return ZStack {
-            PhotoThumbnailView(asset: asset)
+            PhotoThumbnailView(asset: asset, pixelTarget: size * 3)
                 .frame(width: size, height: size)
                 .clipped()
 
@@ -747,16 +1252,19 @@ struct ContentView: View {
             .padding(4)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-            // 左下角：视频时长，例如 0:08 / 12:34
-            if isVideo {
+            // 右下角：视频时长，例如 0:08 / 12:34
+            // 缩略图里视频和照片长得一样，只能靠这个角标区分，所以做得比之前醒目：
+            // 字号 9→11、白字加重、底下压一层半透明黑底，深色浅色照片上都看得清。
+            if isVideo && showDuration {
                 Text(formatDuration(asset.duration))
-                    .font(.system(size: 9, weight: .semibold, design: .rounded))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 4)
+                    .shadow(color: .black.opacity(0.35), radius: 1, y: 0.5)
+                    .padding(.horizontal, 5)
                     .padding(.vertical, 2)
-                    .background(Capsule().fill(.black.opacity(0.55)))
+                    .background(Capsule().fill(.black.opacity(0.45)))
                     .padding(4)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             }
 
             RoundedRectangle(cornerRadius: 3)
@@ -783,36 +1291,6 @@ struct ContentView: View {
             return String(format: "%d:%02d:%02d", hour, minute, second)
         }
         return String(format: "%d:%02d", minute, second)
-    }
-
-    private func selectionDragGesture(for asset: PHAsset) -> some Gesture {
-        // 坐标系必须和格子 frame 采集用的是同一个（albumGrid），
-        // 这样滚动到任何位置，手指下方的格子和手指本身都在一起移动。
-        // minimumDistance 提到 18：4pt 太低，滚动起手就会被滑选抢走。
-        DragGesture(minimumDistance: 18, coordinateSpace: .named("albumGrid"))
-            .onChanged { value in
-                if !selectionDragActive {
-                    // 本次拖动已判给滚动，抬手前不再回头抢
-                    guard !selectionDragRejected else { return }
-                    let dx = abs(value.translation.width)
-                    let dy = abs(value.translation.height)
-                    // 起步的零位移采样不判方向（以前 0>=0 会误判成横向）
-                    guard dx + dy > 0 else { return }
-                    // 横向必须明显大于竖向才算滑选；竖向彻底放行给滚动
-                    guard dx > dy * 1.5, dx > 12 else {
-                        selectionDragRejected = true
-                        return
-                    }
-                    beginSelectionDrag(at: asset.localIdentifier)
-                }
-                updateSelectionDrag(at: value.location)
-            }
-            .onEnded { _ in
-                selectionDragActive = false
-                selectionDragRejected = false
-                selectionAnchorID = nil
-                selectionDragVisited.removeAll()
-            }
     }
 
     private func openPhoto(_ asset: PHAsset, in group: PhotoDayGroup) {
@@ -845,64 +1323,74 @@ struct ContentView: View {
         ))
     }
 
-    private func beginSelectionDrag(at id: String) {
+    /// 拖动时按「阅读顺序上的连续区间」选，和系统照片一致：
+    /// 手指从哪一格划到哪一格，中间连续的格子一起选，换行也连着。
+    /// 之前用矩形去框，斜着往下划会把整行都带进来（一行 5 张、划两行就是 10 张），
+    /// 选中的数量永远比手指划过的多，这就是视频里「一下子 16 张」的来源。
+    private var orderedGridIDs: [String] {
+        groupedPhotos.flatMap { $0.assets.map { $0.localIdentifier } }
+    }
+
+    /// 起手：按手指落点找最近的一格，锚点用它。
+    /// 落点压在已选中的照片上 → 整段拖动改成「取消选中」，
+    /// 和在系统照片里按住一张已选照片往外划的行为一致。
+    private func beginSelectionDrag(atScreenPoint point: CGPoint) {
+        guard let index = nearestGridIndex(to: point), index < orderedGridIDs.count else { return }
+        let id = orderedGridIDs[index]
         selectionDragActive = true
         selectionDragShouldSelect = !selectedIDs.contains(id)
-        selectionDragVisited = [id]
         selectionAnchorID = id
+        selectionDragPoint = point
+        selectionBaseline = selectedIDs
+        selectionAnchorIndex = index
+        applySelectionRange(to: point)
+    }
+
+    private func endSelectionDrag() {
+        selectionDragActive = false
+        selectionAnchorID = nil
+        selectionDragPoint = nil
+        selectionDragStart = nil
+        selectionAnchorIndex = nil
+        selectionBaseline.removeAll()
+    }
+
+    /// 手指当前位置最接近的那一格（用格子中心距离，落在间隙里也不会跳格）
+    private func nearestGridIndex(to point: CGPoint) -> Int? {
+        var bestIndex: Int?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for (index, id) in orderedGridIDs.enumerated() {
+            guard let frame = gridCellFrames[id] else { continue }
+            let dx = max(frame.minX - point.x, 0, point.x - frame.maxX)
+            let dy = max(frame.minY - point.y, 0, point.y - frame.maxY)
+            let distance = dx * dx + dy * dy
+            if distance < bestDistance {
+                bestDistance = distance
+                bestIndex = index
+            }
+        }
+        return bestIndex
+    }
+
+    private func applySelectionRange(to point: CGPoint) {
+        guard selectionDragActive, let anchor = selectionAnchorIndex,
+              let current = nearestGridIndex(to: point) else { return }
+        let ids = orderedGridIDs
+        let lower = min(anchor, current)
+        let upper = max(anchor, current)
+        guard lower >= 0, upper < ids.count else { return }
+        let hit = Set(ids[lower...upper])
         if selectionDragShouldSelect {
-            selectedIDs.insert(id)
+            selectedIDs = selectionBaseline.union(hit)
         } else {
-            selectedIDs.remove(id)
+            selectedIDs = selectionBaseline.subtracting(hit)
         }
     }
 
-    /// 把当前可见的格子按 y 归并成「行」。
-    /// LazyVGrid 只会创建可见范围内的格子，所以这里只处理真实存在的格子。
-    private func gridRowBands() -> [(minY: CGFloat, maxY: CGFloat, ids: [String])] {
-        let sorted = gridCellFrames.sorted { $0.value.minY < $1.value.minY }
-        var bands: [(minY: CGFloat, maxY: CGFloat, ids: [String])] = []
-        for (id, frame) in sorted {
-            if var last = bands.last, abs(last.minY - frame.minY) < 2 {
-                last.maxY = max(last.maxY, frame.maxY)
-                last.ids.append(id)
-                bands[bands.count - 1] = last
-            } else {
-                bands.append((minY: frame.minY, maxY: frame.maxY, ids: [id]))
-            }
-        }
-        return bands
-    }
-
-    /// 整行选择：
-    /// 触点换算成「第几行」，从起点行到当前行整行全选。
-    /// 所以横着划一下 = 选中这一整行；竖着划 = 扫过的每一行都整行选中，
-    /// 而不是像以前那样只选到手指压在的那一个小格子。
     private func updateSelectionDrag(at point: CGPoint) {
-        guard selectionDragActive, let anchorID = selectionAnchorID else { return }
-        let bands = gridRowBands()
-        guard !bands.isEmpty,
-              let anchorRow = bands.firstIndex(where: { $0.ids.contains(anchorID) }) else { return }
-
-        var targetRow = anchorRow
-        if let exact = bands.firstIndex(where: { point.y >= $0.minY - 1 && point.y <= $0.maxY + 1 }) {
-            targetRow = exact
-        } else if point.y > bands[bands.count - 1].maxY {
-            targetRow = bands.count - 1
-        } else if point.y < bands[0].minY {
-            targetRow = 0
-        }
-
-        for row in min(anchorRow, targetRow)...max(anchorRow, targetRow) {
-            for id in bands[row].ids where !selectionDragVisited.contains(id) {
-                selectionDragVisited.insert(id)
-                if selectionDragShouldSelect {
-                    selectedIDs.insert(id)
-                } else {
-                    selectedIDs.remove(id)
-                }
-            }
-        }
+        guard selectionDragActive else { return }
+        selectionDragPoint = point
+        applySelectionRange(to: point)
     }
 
     /// 进入多选：由导航栏「选择」按钮调用，`with` 为空时不预选任何一张
@@ -913,13 +1401,25 @@ struct ContentView: View {
     private func exitSelectMode() {
         selectMode = false
         selectedIDs.removeAll()
-        selectionDragActive = false
-        selectionDragRejected = false
-        selectionAnchorID = nil
-        selectionDragVisited.removeAll()
+        endSelectionDrag()
     }
     private func toggleSelection(_ id: String) {
         if selectedIDs.contains(id) { selectedIDs.remove(id) } else { selectedIDs.insert(id) }
+    }
+
+    /// 顶部「全选 / 取消全选」用：当前是否已经把相册里所有照片都选上了
+    private var allIdsSelected: Bool {
+        let all = photoManager.groups.flatMap { $0.assets.map { $0.localIdentifier } }
+        return !all.isEmpty && selectedIDs.count >= all.count
+    }
+
+    /// 全选与取消全选共用一个入口，按钮文案随状态切换
+    private func toggleSelectAll() {
+        if allIdsSelected {
+            selectedIDs.removeAll()
+        } else {
+            selectedIDs = Set(photoManager.groups.flatMap { $0.assets.map { $0.localIdentifier } })
+        }
     }
 
     private func shareSelected() {
@@ -1040,8 +1540,14 @@ struct ContentView: View {
 }
 
 extension Notification.Name {
+    /// 设置页里点「重新观看引导」
+    static let taShowWelcome = Notification.Name("TimeAlbum.showWelcome")
+    /// 设置页里点「重看操作提示」，直接弹出小引导
+    static let taShowCoach = Notification.Name("TimeAlbum.showCoach")
     /// 大图里收藏/取消收藏后，通知相册网格刷新角标
     static let favoritesChanged = Notification.Name("TimeAlbum.favoritesChanged")
+    /// 编辑保存了新照片，通知网格立刻刷新
+    static let photosSaved = Notification.Name("TimeAlbum.photosSaved")
 }
 
 /// 从看图页传给根视图的信息面板请求，脱离大图的缩放转场独立呈现。
@@ -1070,5 +1576,238 @@ struct GridCellFramesKey: PreferenceKey {
     static let defaultValue: [String: CGRect] = [:]
     static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+// MARK: - 划选手势桥
+
+/// 把「横向划选」做成 UIKit 手势，挂在 SwiftUI 底层的 UIScrollView 上。
+///
+/// 为什么不用 SwiftUI 的 DragGesture：
+/// 把拖动手势挂在每个缩略图里时，它和 ScrollView 自己的 pan 是两个同级竞争者，
+/// 手指压在照片上时系统判给谁并不确定——实际表现就是多选后压在照片上滑不动。
+/// 改成挂在滚动视图本体上、在 `gestureRecognizerShouldBegin` 里按方向裁决：
+/// 横向 → 交给划选，纵向 → 这个手势整次作废，滚动照常。
+struct SelectionPanBridge: UIViewRepresentable {
+    var isEnabled: Bool
+    var onBegan: (CGPoint) -> Void
+    var onChanged: (CGPoint) -> Void
+    var onEnded: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> BridgeHostView {
+        let view = BridgeHostView()
+        let coordinator = context.coordinator
+        view.onWindowChange = { [weak view] window in
+            guard let view, window != nil else { return }
+            coordinator.attach(from: view)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: BridgeHostView, context: Context) {
+        context.coordinator.update(
+            enabled: isEnabled,
+            began: onBegan,
+            changed: onChanged,
+            ended: onEnded
+        )
+    }
+
+    /// 只用来找父级滚动视图，自己不吃触摸
+    final class BridgeHostView: UIView {
+        var onWindowChange: ((UIWindow?) -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onWindowChange?(window)
+        }
+        override func point(inside point: CGPoint, with event: UIEvent?) -> Bool { false }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        private var pan: UIPanGestureRecognizer?
+        private var enabled = false
+        private var onBegan: ((CGPoint) -> Void)?
+        private var onChanged: ((CGPoint) -> Void)?
+        private var onEnded: (() -> Void)?
+
+        func update(enabled: Bool,
+                    began: @escaping (CGPoint) -> Void,
+                    changed: @escaping (CGPoint) -> Void,
+                    ended: @escaping () -> Void) {
+            self.enabled = enabled
+            self.onBegan = began
+            self.onChanged = changed
+            self.onEnded = ended
+            pan?.isEnabled = enabled
+        }
+
+        /// 沿父视图链往上找 UIScrollView 并挂上去
+        func attach(from view: UIView) {
+            guard pan == nil else { return }
+            var node: UIView? = view
+            while let current = node {
+                if let scrollView = current as? UIScrollView {
+                    install(on: scrollView)
+                    return
+                }
+                node = current.superview
+            }
+            // 找不到滚动视图（层级变化）时退回窗口，至少不会完全失效
+            if let window = view.window { install(on: window) }
+        }
+
+        private func install(on target: UIView) {
+            let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handle(_:)))
+            recognizer.delegate = self
+            recognizer.maximumNumberOfTouches = 1
+            recognizer.isEnabled = enabled
+            target.addGestureRecognizer(recognizer)
+            pan = recognizer
+        }
+
+        @objc private func handle(_ recognizer: UIPanGestureRecognizer) {
+            // 窗口坐标，和格子 frame 采集用的 .global 是同一套参考系
+            let point = recognizer.location(in: nil)
+            switch recognizer.state {
+            case .began:
+                onBegan?(point)
+            case .changed:
+                onChanged?(point)
+            case .ended, .cancelled, .failed:
+                onEnded?()
+            default:
+                break
+            }
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard enabled, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: pan.view)
+            // 明显横向才由划选接管；竖向 / 斜向整次放弃，原生滚动继续
+            return abs(velocity.x) > abs(velocity.y) * 1.2
+        }
+    }
+}
+
+// MARK: - 首次使用小引导
+
+struct CoachStep: Identifiable {
+    let id: Int
+    let title: String
+    let message: String
+    /// 挖洞中心点（屏幕坐标）
+    let anchor: CGPoint
+    /// 洞口大小（胶囊形按钮用横向矩形，比正圆贴合）
+    let size: CGSize
+}
+
+/// 半透明遮罩挖一个洞，指向具体按钮，配一张说明卡片。
+/// 点屏幕任意位置 = 下一步，右上角可以跳过；播完按版本号记一次，不再出现。
+struct CoachMarkOverlay: View {
+    let steps: [CoachStep]
+    @Binding var index: Int
+    var onFinish: () -> Void
+
+    private var step: CoachStep { steps[min(max(index, 0), steps.count - 1)] }
+
+    var body: some View {
+        let screen = UIScreen.main.bounds.size
+        return GeometryReader { geo in
+            let hole = CGRect(
+                x: step.anchor.x - step.size.width / 2,
+                y: step.anchor.y - step.size.height / 2,
+                width: step.size.width,
+                height: step.size.height
+            )
+            ZStack(alignment: .topLeading) {
+                // 整屏压暗，只在洞口留亮
+                Path { path in
+                    // 外框故意画到屏幕外，保证刘海与底部安全区也一起压暗
+                    path.addRect(CGRect(x: -200, y: -400,
+                                        width: screen.width + 400,
+                                        height: screen.height + 800))
+                    path.addRoundedRect(in: hole, cornerSize: CGSize(width: 18, height: 18))
+                }
+                .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
+                .contentShape(Rectangle())
+                .onTapGesture { advance() }
+
+                // 洞口描一圈细亮边，指向更明确
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5)
+                    .frame(width: hole.width, height: hole.height)
+                    .position(x: hole.midX, y: hole.midY)
+
+                bubble(maxWidth: min(geo.size.width - 48, 360))
+                    .frame(width: min(geo.size.width - 48, 360))
+                    .position(bubbleCenter(in: screen))
+            }
+            .ignoresSafeArea()
+            .transition(.opacity)
+        }
+    }
+
+    private func bubble(maxWidth: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(step.title)
+                    .font(.system(size: 16, weight: .semibold))
+                Spacer(minLength: 8)
+                Text("\(index + 1)/\(steps.count)")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            Text(step.message)
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 10) {
+                Button("跳过") { onFinish() }
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                Spacer()
+                Button(index >= steps.count - 1 ? "知道了" : "下一步") { advance() }
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .frame(height: 34)
+                    .background(Capsule().fill(Color.accentColor))
+                    .buttonStyle(.plain)
+            }
+            .padding(.top, 4)
+        }
+        .padding(16)
+        .background {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+    }
+
+    /// 卡片放在洞口上方或下方，避免挡住要指的东西
+    private func bubbleCenter(in geo: CGSize) -> CGPoint {
+        let bubbleHeight: CGFloat = 190
+        let halfHole = step.size.height / 2
+        let below = step.anchor.y < geo.height * 0.55
+        let y = below
+            ? min(geo.height - bubbleHeight / 2 - 20, step.anchor.y + halfHole + bubbleHeight / 2 + 18)
+            : max(bubbleHeight / 2 + 20, step.anchor.y - halfHole - bubbleHeight / 2 - 18)
+        return CGPoint(x: geo.width / 2, y: y)
+    }
+
+    private func advance() {
+        if index >= steps.count - 1 {
+            onFinish()
+        } else {
+            withAnimation(.easeInOut(duration: 0.2)) { index += 1 }
+        }
     }
 }

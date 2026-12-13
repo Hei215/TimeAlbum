@@ -73,8 +73,15 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published var favoriteIDs: Set<String> = []
     @Published var authorizationStatus: PHAuthorizationStatus = .notDetermined
     @Published var isLoading = false
+    /// 至少完整读过一次照片库。首屏骨架屏靠它判断「是真没照片，还是还在读」，
+    /// 这样冷启动第一帧就有灰块垫着，不会先白一片。
+    @Published var hasLoadedOnce = false
 
     private let trashKey = "TimeAlbum.trash.v1"
+    /// 加载进行中又收到刷新请求时先记下来，等这次跑完立刻补一次。
+    /// 以前这里是 `guard !isLoading else { return }` —— 直接丢掉请求，
+    /// 编辑保存那一刻如果正好在加载，新照片就再也不会出现，除非手动刷新。
+    private var needsReload = false
 
     override init() {
         super.init()
@@ -245,9 +252,19 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func loadPhotos() async {
-        guard !isLoading else { return }
+        guard !isLoading else {
+            needsReload = true
+            return
+        }
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            isLoading = false
+            hasLoadedOnce = true
+            if needsReload {
+                needsReload = false
+                Task { await loadPhotos() }
+            }
+        }
 
         let excluded = Set(trashRecord().keys)
 
@@ -439,14 +456,22 @@ final class PhotoSizeCache: @unchecked Sendable {
 
     func size(key: String, assets: [PHAsset]) async -> Int64 {
         if let hit = cached(key), hit > 0 { return hit }
+        // 同一时刻只算一组。
+        // 之前滚到新的一段，五六组同时开算，每组几百次 assetResources，
+        // 全砸在 PhotoKit 同一个内部队列上，主线程也跟着卡住 ——
+        // 这就是录屏里「一开始滚动就整屏冻结 1.2 秒」的主要来源之一。
+        await SizeGate.shared.acquire()
         let value = await compute(assets)
+        await SizeGate.shared.release()
         if value > 0 { store(key, value) }
         return value
     }
 
     private func compute(_ assets: [PHAsset]) async -> Int64 {
         guard !assets.isEmpty else { return 0 }
-        let limit = 400
+        // 只真读前 120 张，剩下的按平均估。整库几万张时差别看不出来，
+        // 但主线程少受上百倍的骚扰。
+        let limit = 120
         let sample = assets.count > limit ? Array(assets.prefix(limit)) : assets
         var total: Int64 = 0
         var counted = 0
@@ -463,7 +488,7 @@ final class PhotoSizeCache: @unchecked Sendable {
                 total += number.int64Value
                 counted += 1
             }
-            if index % 50 == 49 { await Task.yield() }
+            if index % 20 == 19 { await Task.yield() }
         }
 
         guard counted > 0 else { return 0 }
@@ -471,6 +496,31 @@ final class PhotoSizeCache: @unchecked Sendable {
             return Int64(Double(total) / Double(counted) * Double(assets.count))
         }
         return total
+    }
+}
+
+/// 体积统计的串行闸门：一次只让一组进 PhotoKit 数文件大小
+actor SizeGate {
+    static let shared = SizeGate()
+
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        if !busy {
+            busy = true
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            busy = false
+        } else {
+            let next = waiters.removeFirst()
+            next.resume()
+        }
     }
 }
 

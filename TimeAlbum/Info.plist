@@ -2,20 +2,32 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh-Hans</string>
 	<key>CFBundleDisplayName</key>
 	<string>相册</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>zh-Hans</string>
+		<string>en</string>
+	</array>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
 	<string>15</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>需要访问照片，才能按拍摄日期把照片分组展示。照片只在本机处理，不会上传。</string>
-	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>用于保存照片到相册。</string>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>photos</string>
 		<string>photos-redirect</string>
 	</array>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>用于保存照片到相册。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>需要访问照片，才能按拍摄日期把照片分组展示。照片只在本机处理，不会上传。</string>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
 </dict>
 </plist>

@@ -5,9 +5,10 @@ import Photos
 /// 布局从「3 列方块网格」改成「一行一条」的横排列表，并支持长按多选批量恢复 / 彻底删除
 struct TrashView: View {
     @ObservedObject var photoManager: PhotoManager
-    @State private var showClearConfirm = false
     @State private var errorMessage: String?
     @State private var previewAsset: IdentifiableAsset?
+    /// 单条「删除」用：先弹系统确认，再彻底删这一张
+    @State private var pendingDeleteItem: TrashedPhoto?
 
     // 多选
     @State private var selectMode = false
@@ -37,8 +38,9 @@ struct TrashView: View {
                 if selectMode {
                     Button(allSelected ? "取消全选" : "全选") { toggleSelectAll() }
                 } else if !photoManager.trashedPhotos.isEmpty {
-                    Button("清空") { showClearConfirm = true }
-                        .foregroundStyle(.red)
+                    // 不再直接「清空」：清空是批量彻底删除，风险太大。
+                    // 右上角只负责进多选，选完再决定恢复还是彻底删除
+                    Button("多选") { enterSelectMode() }
                 }
             }
         }
@@ -51,18 +53,25 @@ struct TrashView: View {
             }
         }
         .animation(.snappy(duration: 0.24), value: selectMode)
-        .confirmationDialog("清空最近删除？", isPresented: $showClearConfirm, titleVisibility: .visible) {
-            Button("清空全部", role: .destructive) {
-                Task {
-                    let ok = await photoManager.emptyTrash()
-                    if !ok { errorMessage = "清空失败" }
+        // 单张彻底删除：系统 alert（居中弹窗，自带弹簧转场）
+        .alert("彻底删除这一张？", isPresented: Binding(
+            get: { pendingDeleteItem != nil },
+            set: { if !$0 { pendingDeleteItem = nil } }
+        )) {
+            Button("彻底删除", role: .destructive) {
+                if let item = pendingDeleteItem {
+                    pendingDeleteItem = nil
+                    Task {
+                        let ok = await photoManager.deletePermanently(item)
+                        if !ok { errorMessage = "删除失败" }
+                    }
                 }
             }
-            Button("取消", role: .cancel) {}
+            Button("取消", role: .cancel) { pendingDeleteItem = nil }
         } message: {
-            Text("所有照片将被彻底删除，无法恢复。")
+            Text("删除后无法恢复。")
         }
-        .confirmationDialog("彻底删除这 \(selectedIDs.count) 张？", isPresented: $showBatchDeleteConfirm, titleVisibility: .visible) {
+        .alert("彻底删除这 \(selectedIDs.count) 项？", isPresented: $showBatchDeleteConfirm) {
             Button("彻底删除", role: .destructive) { deleteSelected() }
             Button("取消", role: .cancel) {}
         } message: {
@@ -201,6 +210,19 @@ struct TrashView: View {
                     .font(.system(size: 20))
                     .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.5))
                     .padding(.leading, 2)
+            } else {
+                // 单条删除：不用进多选，直接在这一行处理
+                Button {
+                    pendingDeleteItem = item
+                } label: {
+                    Text("删除")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 10)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 10)
@@ -262,39 +284,47 @@ struct TrashView: View {
 
     private var actionBar: some View {
         HStack(spacing: 0) {
-            Button { exitSelectMode() } label: {
-                VStack(spacing: 4) {
-                    Image(systemName: "xmark").font(.system(size: 20, weight: .medium))
-                    Text("取消").font(.caption2)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.plain)
-
+            // 左：恢复（蓝）
             Button { restoreSelected() } label: {
-                VStack(spacing: 4) {
-                    Image(systemName: "arrow.uturn.backward").font(.system(size: 20, weight: .medium))
-                    Text("恢复").font(.caption2)
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.uturn.backward").font(.system(size: 17, weight: .medium))
+                    Text("恢复").font(.system(size: 15, weight: .medium))
                 }
-                .frame(maxWidth: .infinity)
+                .foregroundStyle(selectedIDs.isEmpty ? Color.secondary : Color.blue)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(selectedIDs.isEmpty)
 
+            // 中：已选 N 项
+            Text("已选 \(selectedIDs.count) 项")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+
+            // 右：彻底删除（红）
             Button { showBatchDeleteConfirm = true } label: {
-                VStack(spacing: 4) {
-                    Image(systemName: "trash").font(.system(size: 20, weight: .medium))
-                    Text("彻底删除").font(.caption2)
+                HStack(spacing: 6) {
+                    Image(systemName: "trash.fill").font(.system(size: 16, weight: .medium))
+                    Text("彻底删除").font(.system(size: 15, weight: .medium))
                 }
-                .frame(maxWidth: .infinity)
-                .foregroundStyle(.red)
+                .foregroundStyle(selectedIDs.isEmpty ? Color.secondary : Color.red)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(selectedIDs.isEmpty)
         }
-        .frame(height: 64)
-        .padding(.horizontal, 8)
+        .frame(height: 66)
+        .padding(.horizontal, 10)
         .liquidGlass(Capsule(), interactive: true)
+    }
+
+    private func enterSelectMode() {
+        withAnimation(.snappy(duration: 0.2)) { selectMode = true }
+        selectedIDs.removeAll()
     }
 
     // MARK: - 多选逻辑

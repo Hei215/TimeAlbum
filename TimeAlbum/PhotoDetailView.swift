@@ -1,12 +1,25 @@
 import SwiftUI
 import UIKit
 import Photos
+import PhotosUI
 import VisionKit
 import ImageIO
 import CoreLocation
 import LinkPresentation
 import AVKit
 import AVFoundation
+
+/// 大图页的「界面是否显示」状态。
+///
+/// 之所以做成引用类型而不是普通 @State：视频页里那些控件要跟着顶栏一起让位，
+/// 但视频播放器本身不能因为外层状态变化被重建（一重建播放进度就归零）。
+/// 用一个共享的 ObservableObject 传进分页器，页面根视图不重建、只更新，
+/// 播放器实例和播放进度都能留住。
+final class DetailChrome: ObservableObject {
+    @Published var visible = true
+    func toggle() { visible.toggle() }
+    func show() { if !visible { visible = true } }
+}
 
 /// 大图查看器（iOS 27 液态玻璃简约风）
 /// 顶部：圆形返回 + 胶囊地点/日期 + 圆形更多
@@ -20,13 +33,20 @@ struct PhotoDetailView: View {
     let namespace: Namespace.ID
     @State private var showShare = false
     @State private var shareItems: [Any] = []
+    @State private var preparingShare = false
     @State private var showDeleteConfirm = false
     @State private var errorMessage: String?
     @State private var toastText: String?
     @State private var showEditor = false
     @State private var showAddToAlbum = false
-    /// 点一下图片 → 藏起顶栏、胶片条和底部工具栏，只留照片；再点一下回来
-    @State private var chromeVisible = true
+    /// 点一下图片 → 藏起顶栏、胶片条和底部工具栏，只留照片；再点一下回来。
+    /// 视频页的播放控件不跟着藏（用户明确要求：藏的是导航和工具栏，不是播放控件）
+    @StateObject private var chrome = DetailChrome()
+    private var chromeVisible: Bool { chrome.visible }
+
+    // 大图页的一次性小提示：轻点照片会进入沉浸模式
+    @AppStorage("TimeAlbum.coach.detail.v230") private var detailCoachSeen = false
+    @State private var showDetailCoach = false
     /// 信息面板请求由根视图呈现，避免继承大图的缩放转场。
     @Binding var infoRequest: PhotoInfoRequest?
     /// 反地理编码得到的地名（对应截图里顶部胶囊的第一行）
@@ -75,25 +95,51 @@ struct PhotoDetailView: View {
                     Text("没有照片了").foregroundStyle(.secondary)
                 }
             } else {
+                ZStack {
+                    // 照片铺满整屏：连状态栏和底部安全区一起吃进来。
+                    // 以前它被夹在顶栏和底栏之间，上下都让出一截，观感就是
+                    // 「左右露白边、贴不到顶栏」，放大也只能在那个小框里放大。
+                    PhotoPagerView(assets: assets,
+                                   currentIndex: $currentIndex,
+                                   chrome: chrome) { point in
+                        handleBackgroundTap(at: point)
+                    }
+                    .ignoresSafeArea()
+                    // 下拉只做一点点跟手（≤28pt），松手后交给系统 zoom 缩回缩略图；
+                    // 自己把图滑出屏幕再 pop，会和系统转场抢时间轴，那才是「抽」。
+                    .offset(y: dragOffset)
+                    .simultaneousGesture(dismissDragGesture)
+
                 VStack(spacing: 0) {
                     // 顶部
-                    HStack(spacing: 12) {
-                        roundButton(system: "chevron.left", size: 44) { dismiss() }
+                    //
+                    // 用 ZStack 分两层：中间那颗「位置 / 日期」玻璃胶囊只当背景，
+                    // 完全不参与命中测试；返回键和更多键叠在它上面、单独一层。
+                    // 之前是 HStack 平铺，胶囊的玻璃（interactive）会向外溢出一点，
+                    // 把左边的返回键盖住 —— 表现就是「点返回没反应」。
+                    ZStack {
                         VStack(spacing: 2) {
                             Text(locationTitle).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                             Text(dateSubtitle).font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 7)
-                        .padding(.horizontal, 12)
-                        .liquidGlass(Capsule(), interactive: true)
-                        Menu {
-                            Button("加入相簿") { showAddToAlbum = true }
-                            Button("分享") { shareCurrent() }
-                            Button("在系统照片中编辑") { openInPhotos() }
-                            Button("删除", role: .destructive) { showDeleteConfirm = true }
-                        } label: {
-                            roundButton(system: "ellipsis", size: 44) {}
+                        .padding(.horizontal, 10)
+                        .liquidGlass(Capsule(), interactive: false)
+                        .allowsHitTesting(false)
+                        .padding(.horizontal, 62)
+
+                        HStack(spacing: 12) {
+                            roundButton(system: "chevron.left", size: 44) { dismiss() }
+                            Spacer(minLength: 0)
+                            Menu {
+                                Button("加入相簿") { showAddToAlbum = true }
+                                Button("分享") { shareCurrent() }
+                                Button("在系统照片中编辑") { openInPhotos() }
+                                Button("删除", role: .destructive) { showDeleteConfirm = true }
+                            } label: {
+                                roundButton(system: "ellipsis", size: 44) {}
+                            }
                         }
                     }
                     .padding(.horizontal, 16)
@@ -101,16 +147,8 @@ struct PhotoDetailView: View {
                     .opacity(chromeVisible ? 1 : 0)
                     .allowsHitTesting(chromeVisible)
 
-                    // 原生分页滚动：手指按下即跟手，到当天最后一张可继续翻到下一天。
-                    PhotoPagerView(assets: assets, currentIndex: $currentIndex) {
-                        withAnimation(.easeInOut(duration: 0.22)) { chromeVisible.toggle() }
-                    }
-                        .frame(maxHeight: .infinity)
-                        // 下拉只做一点点跟手（≤28pt），松手后交给系统 zoom 缩回缩略图；
-                        // 自己把图滑出屏幕再 pop，会和系统转场抢时间轴，那才是「抽」。
-                        .offset(y: dragOffset)
-                        .simultaneousGesture(dismissDragGesture)
-                    
+                    Spacer(minLength: 0)
+
                     // 缩略图胶片条
                     //
                     // 这里以前用的是 HStack —— 非懒加载。相册里有 2 万张照片时，
@@ -176,6 +214,11 @@ struct PhotoDetailView: View {
                     // 所以只留安全区 + 一点点呼吸，不再额外空出一截。
                     .padding(.bottom, 4)
                 }
+                // 沉浸态（chromeVisible = false）整组控件淡出并放开点击，
+                // 照片那一层仍然收得到双击放大 / 单击退出沉浸
+                .opacity(chromeVisible ? 1 : 0)
+                .allowsHitTesting(chromeVisible)
+                }
             }
 
             // 轻提示
@@ -209,6 +252,14 @@ struct PhotoDetailView: View {
             if currentIndex + 1 < assets.count { neighbors.append(assets[currentIndex + 1]) }
             if currentIndex - 1 >= 0 { neighbors.append(assets[currentIndex - 1]) }
             LargeImageCache.prefetch(neighbors)
+            // 顺手把这几个的分享文件导出好，点分享时秒开。
+            // 但要再等一会儿：刚翻页就立刻导出三张原图，会把下一次滑动的 IO 抢走
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled else { return }
+            let warm = [assets[currentIndex]] + neighbors
+            for asset in warm where asset.mediaType == .image {
+                ShareExportCache.shared.prefetch(asset)
+            }
         }
         // 页面自带顶部栏，隐藏系统导航栏避免双层
         .toolbar(.hidden, for: .navigationBar)
@@ -219,8 +270,25 @@ struct PhotoDetailView: View {
         .onAppear {
             favoriteIDs = FavoritesStore.load()
             updatePlaceName()
+            scheduleDetailCoach()
+        }
+        .overlay {
+            if showDetailCoach {
+                detailCoachBubble
+            }
         }
         .sheet(isPresented: $showShare) { ShareSheet(activityItems: shareItems) }
+        .overlay {
+            if preparingShare {
+                VStack(spacing: 10) {
+                    ProgressView().controlSize(.regular)
+                    Text("正在准备照片…").font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 26).padding(.vertical, 18)
+                .liquidGlass(RoundedRectangle(cornerRadius: 16), interactive: false)
+                .transition(.opacity)
+            }
+        }
         .sheet(isPresented: $showAddToAlbum) {
             AddToAlbumSheet(assets: currentAsset.map { [$0] } ?? [])
         }
@@ -231,7 +299,7 @@ struct PhotoDetailView: View {
                 }
             }
         }
-        .confirmationDialog("移到最近删除？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+        .alert("移到最近删除？", isPresented: $showDeleteConfirm) {
             Button("删除", role: .destructive) { deleteCurrent() }
             Button("取消", role: .cancel) {}
         } message: {
@@ -245,6 +313,65 @@ struct PhotoDetailView: View {
         } message: {
             Text(errorMessage ?? "")
         }
+    }
+
+    /// 大图页只提示一次：点一下照片就进入沉浸模式
+    private var detailCoachBubble: some View {
+        ZStack {
+            Color.black.opacity(0.35)
+                .ignoresSafeArea()
+                .onTapGesture { closeDetailCoach() }
+
+            VStack(spacing: 10) {
+                Image(systemName: "hand.tap.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(Color.accentColor)
+                Text("轻点照片，界面会退场")
+                    .font(.system(size: 16, weight: .semibold))
+                Text("只剩照片铺满整屏，再点一下工具栏回来。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button {
+                    closeDetailCoach()
+                } label: {
+                    Text("知道了")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 20)
+                        .frame(height: 34)
+                        .background(Capsule().fill(Color.accentColor))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 2)
+            }
+            .padding(20)
+            .frame(maxWidth: 300)
+            .background {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color(uiColor: .secondarySystemBackground))
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
+            }
+            .shadow(color: .black.opacity(0.2), radius: 20, y: 10)
+        }
+        .transition(.opacity)
+        .zIndex(90)
+    }
+
+    private func scheduleDetailCoach() {
+        guard !detailCoachSeen, chromeVisible else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
+            guard !detailCoachSeen else { return }
+            withAnimation(.easeIn(duration: 0.22)) { showDetailCoach = true }
+        }
+    }
+
+    private func closeDetailCoach() {
+        withAnimation(.easeOut(duration: 0.2)) { showDetailCoach = false }
+        detailCoachSeen = true
     }
 
     private var currentAsset: PHAsset? {
@@ -333,12 +460,28 @@ struct PhotoDetailView: View {
         }
     }
 
+    /// 点画面空白处：显示 / 隐藏顶栏与底部工具栏。
+    ///
+    /// 顶栏和底栏那块区域里本来就压着按钮（返回、更多、分享、删除…）。
+    /// 之前轻点的判定没区分位置，压在按钮上的那一下会同时被下面的分页器
+    /// 当成「点画面」，于是出现「点返回没反应，反而把界面藏了」。
+    /// 现在按钮区域内的轻点一律交给按钮自己处理，只有真正的画面区才切换。
+    private func handleBackgroundTap(at point: CGPoint) {
+        let screenHeight = UIScreen.main.bounds.height
+        if chrome.visible {
+            // 顶栏（含状态栏）与底部工具栏的高度带
+            if point.y < 150 || point.y > screenHeight - 210 { return }
+        }
+        withAnimation(.easeInOut(duration: 0.22)) { chrome.toggle() }
+    }
+
     private func roundButton(system: String, tint: Color = .primary, size: CGFloat = 52,
                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: system).font(.system(size: size >= 50 ? 20 : 17, weight: .medium))
                 .foregroundStyle(tint)
                 .frame(width: size, height: size)
+                .contentShape(Circle())
                 .liquidGlass(Circle(), interactive: true)
         }
         .buttonStyle(.plain)
@@ -373,10 +516,20 @@ struct PhotoDetailView: View {
         // 头部会显示通用图标，活动列表也只有精简几项；
         // 传照片原文件才能在头部显示照片预览，并给出「存储图像 / 拷贝照片 /
         // 添加到相簿 / 用作墙纸 / 打印」这整套系统照片活动。
+        // 已经预先导出过：直接弹，不再等
+        if let ready = ShareExportCache.shared.cached(a.localIdentifier) {
+            shareItems = [PhotoShareItem(url: ready)]
+            showShare = true
+            return
+        }
+        preparingShare = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let url = ShareFileExporter.export(a)
+            let url = ShareExportCache.shared.cached(a.localIdentifier)
+                ?? ShareFileExporter.export(a)
             DispatchQueue.main.async {
+                preparingShare = false
                 if let url {
+                    ShareExportCache.shared.store(a.localIdentifier, url)
                     // 用 item source 而不是裸 URL：可以给分享面板补上
                     // 「1 张照片」标题 + 照片缩略图，头部就和系统照片 App 一样了
                     shareItems = [PhotoShareItem(url: url)]
@@ -405,7 +558,13 @@ struct PhotoDetailView: View {
         PHPhotoLibrary.shared().performChanges {
             PHAssetChangeRequest.creationRequestForAsset(from: image)
         } completionHandler: { ok, _ in
-            DispatchQueue.main.async { toast(ok ? "已保存到相册" : "保存失败，请检查权限") }
+            DispatchQueue.main.async {
+                toast(ok ? "已保存到相册" : "保存失败，请检查权限")
+                // 主动通知网格刷新：只靠 PhotoKit 的变更回调时，
+                // 保存那一刻如果正好有一次加载在做，回调会被丢掉，
+                // 表现就是「编辑完退回去，网格里还是旧的那张」。
+                if ok { NotificationCenter.default.post(name: .photosSaved, object: nil) }
+            }
         }
     }
 
@@ -517,11 +676,27 @@ final class PhotoShareItem: NSObject, UIActivityItemSource {
         self.url = url
         // LinkMetadata 的 imageProvider 必须是能提供图片的 provider，
         // 不能直接塞文件 URL（部分系统会因此显示空白头部）。
-        if let image = UIImage(contentsOfFile: url.path) {
+        // 只解一张 600px 的缩略图做头部预览：
+        // 以前这里 UIImage(contentsOfFile:) 会把整张原图读进来，
+        // 大图要解码好几百毫秒，分享面板就先把空骨架画出来了。
+        if let image = PhotoShareItem.thumbnail(url: url, maxPixel: 600) {
             preview = image
         } else {
             preview = UIImage(systemName: "photo")!
         }
+    }
+
+    /// 降采样读取，避免整张解码
+    private static func thumbnail(url: URL, maxPixel: CGFloat) -> UIImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
     }
 
     func activityViewControllerPlaceholderItem(_ activityViewController: UIActivityViewController) -> Any {
@@ -574,6 +749,45 @@ enum ShareFileExporter {
         // 在后台队列调用；最多等 30 秒（iCloud 原图可能较慢）
         if semaphore.wait(timeout: .now() + 30) == .timedOut { return nil }
         return success ? url : nil
+    }
+}
+
+/// 分享导出的临时文件缓存。
+/// 大图页一出现就在后台把当前这张（和左右两张）导出好，
+/// 点分享时直接命中，不用再等几秒，也不会先弹一个空架子。
+final class ShareExportCache {
+    static let shared = ShareExportCache()
+
+    private var urls: [String: URL] = [:]
+    private var inflight: Set<String> = []
+    private let lock = NSLock()
+
+    func cached(_ id: String) -> URL? {
+        lock.lock(); defer { lock.unlock() }
+        guard let url = urls[id], FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return url
+    }
+
+    func store(_ id: String, _ url: URL) {
+        lock.lock(); urls[id] = url; lock.unlock()
+    }
+
+    /// 后台预导出；同一张只会跑一次
+    func prefetch(_ asset: PHAsset) {
+        let id = asset.localIdentifier
+        lock.lock()
+        let skip = inflight.contains(id) || urls[id] != nil
+        if !skip { inflight.insert(id) }
+        lock.unlock()
+        guard !skip else { return }
+
+        DispatchQueue.global(qos: .utility).async {
+            let url = ShareFileExporter.export(asset)
+            self.lock.lock()
+            if let url { self.urls[id] = url }
+            self.inflight.remove(id)
+            self.lock.unlock()
+        }
     }
 }
 
@@ -888,7 +1102,8 @@ struct FilmThumb: View {
             .stroke(isCurrent ? Color.accentColor : Color.clear, lineWidth: 2.5))
         .task(id: asset.localIdentifier) {
             let options = PHImageRequestOptions()
-            options.deliveryMode = .fastFormat
+            options.deliveryMode = .opportunistic
+            options.resizeMode = .fast
             options.isNetworkAccessAllowed = true
             // 直接回调式加载：requestImage 可能多次回调（先低清后高清），
             // 用 withCheckedContinuation 会因重复 resume 崩溃
@@ -909,8 +1124,11 @@ struct FilmThumb: View {
 struct PhotoPagerView: UIViewControllerRepresentable {
     let assets: [PHAsset]
     @Binding var currentIndex: Int
-    /// 单击图片：切换沉浸模式（藏 / 显顶栏与工具栏）
-    var onTap: () -> Void = {}
+    /// 界面显隐状态（引用类型）：视频页的控件位置要跟着它变，
+    /// 但它变化时不能重建页面根视图，否则播放器会被重置
+    var chrome: DetailChrome = DetailChrome()
+    /// 单击图片：切换沉浸模式。带回触点坐标，用来排除工具栏区域
+    var onTap: (CGPoint) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -964,12 +1182,17 @@ struct PhotoPagerView: UIViewControllerRepresentable {
         let direction: UIPageViewController.NavigationDirection =
             currentIndex >= coordinator.displayedIndex ? .forward : .reverse
         page.setViewControllers([controller], direction: direction, animated: true)
+        coordinator.refreshCurrentPage()
     }
 
     final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
         var parent: PhotoPagerView
         var assetIDs: [String] = []
         var controllers: [Int: UIViewController] = [:]
+        /// 每一页的「是否当前页」状态。单独抽成引用类型，
+        /// 翻页时只改这个值、不重建页面根视图 —— 重建会把视频播放器一起重建，
+        /// 播放进度直接归零。
+        var states: [Int: PageState] = [:]
         var displayedIndex = 0
 
         init(parent: PhotoPagerView) {
@@ -981,14 +1204,27 @@ struct PhotoPagerView: UIViewControllerRepresentable {
         func controller(at index: Int, parent: PhotoPagerView) -> UIViewController? {
             guard parent.assets.indices.contains(index) else { return nil }
             if let cached = controllers[index] { return cached }
+            let state = states[index] ?? PageState(index == parent.currentIndex)
+            states[index] = state
             let hosting = UIHostingController(
-                rootView: PhotoPageView(asset: parent.assets[index], onTap: parent.onTap)
+                rootView: PhotoPageView(asset: parent.assets[index],
+                                        state: state,
+                                        chrome: parent.chrome,
+                                        onTap: parent.onTap)
             )
             hosting.view.backgroundColor = .clear
             hosting.view.backgroundColor = .systemBackground
             hosting.view.tag = index
             controllers[index] = hosting
             return hosting
+        }
+
+        /// 把「谁是当前页」重新灌进所有已缓存的页面：
+        /// 视频页靠这个停声音，照片页靠这个收掉实况文本识别
+        func refreshCurrentPage() {
+            for (index, state) in states {
+                state.isCurrent = (index == parent.currentIndex)
+            }
         }
 
         func pageViewController(_ pageViewController: UIPageViewController,
@@ -1008,6 +1244,7 @@ struct PhotoPagerView: UIViewControllerRepresentable {
             guard completed, let current = pageViewController.viewControllers?.first else { return }
             displayedIndex = current.view.tag
             parent.currentIndex = displayedIndex
+            refreshCurrentPage()
         }
     }
 }
@@ -1065,60 +1302,374 @@ enum LargeImageCache {
     }
 }
 
-/// 分页中的一页：照片走原来的缩放 / 实况文本视图，视频走系统播放器。
-/// @ViewBuilder 只能标注函数/计算属性，不能标注 struct；body 本身自带 ViewBuilder。
+/// 分页中的一页：照片走缩放 / 实况文本视图，视频走自绘播放器。
 struct PhotoPageView: View {
     let asset: PHAsset
-    var onTap: () -> Void = {}
+    /// 这一页是不是「当前正在看的那一张」。分页器会把左右两页也建出来，
+    /// 不当页就要停掉视频声音、也别去跑实况文本识别（那正是滑动卡的主因）。
+    /// 用引用类型传进来：翻页只改值，不重建根视图，视频播放器不会被重置
+    @ObservedObject var state: PageState
+    var chrome: DetailChrome = DetailChrome()
+    var onTap: (CGPoint) -> Void = { _ in }
 
     var body: some View {
         if asset.mediaType == .video {
-            VideoPlayerContainer(asset: asset)
+            VideoPlayerView(asset: asset, state: state, chrome: chrome, onTap: onTap)
         } else {
-            ZoomablePhotoView(asset: asset, onSingleTap: onTap)
+            ZoomablePhotoView(asset: asset, isCurrent: state.isCurrent, onSingleTap: onTap)
         }
     }
 }
 
-/// 视频页：直接用系统 AVPlayerViewController，保留系统播放控件、投屏和音量手势。
-struct VideoPlayerContainer: UIViewControllerRepresentable {
-    let asset: PHAsset
+/// 单页状态：是否当前页
+final class PageState: ObservableObject {
+    @Published var isCurrent: Bool
+    init(_ value: Bool) { isCurrent = value }
+}
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+// MARK: - 视频播放（自绘控件）
 
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let controller = AVPlayerViewController()
-        controller.videoGravity = .resizeAspect
-        controller.showsPlaybackControls = true
-        context.coordinator.load(asset, into: controller)
-        return controller
-    }
+/// 播放器的状态机。和视图分离，页面被重建时视图状态会丢，播放器不会。
+final class VideoPlayback: ObservableObject {
+    let player = AVPlayer()
+    @Published private(set) var isPlaying = false
+    @Published private(set) var currentTime: Double = 0
+    @Published private(set) var duration: Double = 0
+    @Published private(set) var isMuted = false
+    /// 手指按住进度条时：外部只显示 seekValue，不再跟着播放时间跳
+    @Published var seeking = false
+    @Published var seekValue: Double = 0
 
-    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var loadedID: String?
 
-    static func dismantleUIViewController(_ uiViewController: AVPlayerViewController,
-                                          coordinator: Coordinator) {
-        coordinator.player?.pause()
-        coordinator.player = nil
-    }
-
-    final class Coordinator {
-        var player: AVPlayer?
-
-        func load(_ asset: PHAsset, into controller: AVPlayerViewController) {
-            let options = PHVideoRequestOptions()
-            options.isNetworkAccessAllowed = true
-            PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { [weak self] avAsset, _, _ in
-                guard let avAsset else { return }
-                DispatchQueue.main.async {
-                    let player = AVPlayer(playerItem: AVPlayerItem(asset: avAsset))
-                    self?.player = player
-                    controller.player = player
-                    player.play()
+    init() {
+        player.actionAtItemEnd = .pause
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] time in
+            guard let self else { return }
+            let seconds = time.seconds
+            if !self.seeking, seconds.isFinite { self.currentTime = max(0, seconds) }
+            if let item = self.player.currentItem {
+                let total = item.duration.seconds
+                if total.isFinite, total > 0, abs(total - self.duration) > 0.01 {
+                    self.duration = total
                 }
             }
         }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self, let item = note.object as? AVPlayerItem,
+                  item === self.player.currentItem else { return }
+            self.player.seek(to: .zero)
+            self.player.pause()
+            self.isPlaying = false
+            self.currentTime = 0
+        }
     }
+
+    deinit {
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+    }
+
+    func load(_ asset: PHAsset) {
+        guard loadedID != asset.localIdentifier else { return }
+        loadedID = asset.localIdentifier
+        let options = PHVideoRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.deliveryMode = .automatic
+        PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { [weak self] avAsset, _, _ in
+            guard let avAsset else { return }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.player.replaceCurrentItem(with: AVPlayerItem(asset: avAsset))
+                let total = avAsset.duration.seconds
+                self.duration = (total.isFinite && total > 0) ? total : asset.duration
+                self.currentTime = 0
+            }
+        }
+    }
+
+    func play() {
+        // 播到结尾后再点播放，从头开始
+        if duration > 0, currentTime >= duration - 0.15 {
+            player.seek(to: .zero)
+            currentTime = 0
+        }
+        player.play()
+        isPlaying = true
+    }
+
+    func pause() {
+        player.pause()
+        isPlaying = false
+    }
+
+    func toggle() {
+        isPlaying ? pause() : play()
+    }
+
+    func skip(_ delta: Double) {
+        let upper = max(0, duration - 0.05)
+        let target = min(upper, max(0, currentTime + delta))
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero)
+        currentTime = target
+    }
+
+    func beginSeek() {
+        seeking = true
+        seekValue = duration > 0 ? currentTime / duration : 0
+    }
+
+    func scrub(to fraction: Double) {
+        seekValue = min(1, max(0, fraction))
+    }
+
+    func commitSeek() {
+        let target = seekValue * duration
+        player.seek(to: CMTime(seconds: max(0, target), preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero)
+        currentTime = max(0, target)
+        seeking = false
+    }
+
+    func toggleMute() {
+        isMuted.toggle()
+        player.isMuted = isMuted
+    }
+}
+
+/// 视频页：画面用 AVPlayerLayer，控件全部自己画。
+/// 不套系统 AVPlayerViewController —— 那套控件在沉浸态会和我们的顶栏 / 底栏叠在一起。
+struct VideoPlayerView: View {
+    let asset: PHAsset
+    @ObservedObject var state: PageState
+    @ObservedObject var chrome: DetailChrome
+    var onTap: (CGPoint) -> Void
+    @StateObject private var playback = VideoPlayback()
+
+    /// 界面显示时，进度条要给下面的工具栏让出位置；藏起来后才落到安全区
+    private var controlsBottom: CGFloat { chrome.visible ? 112 : 30 }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            PlayerLayerView(player: playback.player)
+                .ignoresSafeArea()
+
+            // 轻点画面：只藏顶栏和底部工具栏，播放控件不受影响
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(count: 1, coordinateSpace: .global) { point in
+                    onTap(point)
+                }
+
+            controls
+        }
+        .onAppear {
+            playback.load(asset)
+            if state.isCurrent { playback.play() }
+        }
+        .onChange(of: state.isCurrent) { _, current in
+            current ? playback.play() : playback.pause()
+        }
+        .onDisappear { playback.pause() }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+
+            HStack(spacing: 46) {
+                skipButton("gobackward.10") { playback.skip(-10) }
+                playPauseButton
+                skipButton("goforward.10") { playback.skip(10) }
+            }
+
+            Spacer(minLength: 0)
+
+            bottomBar
+                .padding(.horizontal, 24)
+                .padding(.bottom, controlsBottom)
+        }
+        .animation(.easeInOut(duration: 0.22), value: chrome.visible)
+    }
+
+    private var playPauseButton: some View {
+        Button { playback.toggle() } label: {
+            Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 27, weight: .semibold))
+                .foregroundStyle(.white)
+                // play 三角形视觉重心偏左，往右挪 2pt 才看着居中
+                .offset(x: playback.isPlaying ? 0 : 2)
+                .frame(width: 68, height: 68)
+                .liquidGlass(Circle(), tint: Color.black.opacity(0.28), interactive: true)
+                .overlay {
+                    Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8)
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(VideoControlButtonStyle())
+    }
+
+    private func skipButton(_ system: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: system)
+                .font(.system(size: 27, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 56, height: 56)
+                .contentShape(Rectangle())
+                .shadow(color: .black.opacity(0.45), radius: 6, y: 1)
+        }
+        .buttonStyle(VideoControlButtonStyle())
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 10) {
+            Text(timeText(playback.seeking ? playback.seekValue * playback.duration : playback.currentTime))
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .frame(width: 44, alignment: .leading)
+
+            VideoScrubber(
+                progress: playback.duration > 0 ? playback.currentTime / playback.duration : 0,
+                onBegin: { playback.beginSeek() },
+                onScrub: { playback.scrub(to: $0) },
+                onCommit: { _ in playback.commitSeek() }
+            )
+            .overlay(alignment: .top) {
+                // 拖动时浮出目标时间，松手就消失
+                if playback.seeking {
+                    Text(timeText(playback.seekValue * playback.duration))
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(.black.opacity(0.6)))
+                        .offset(y: -24)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
+
+            Text(timeText(playback.duration))
+                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 44, alignment: .trailing)
+
+            Button { playback.toggleMute() } label: {
+                Image(systemName: playback.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(VideoControlButtonStyle())
+        }
+    }
+
+    private func timeText(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let total = Int(seconds.rounded())
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
+        return String(format: "%d:%02d", m, s)
+    }
+}
+
+/// 按压回弹：电影播放器的手感全靠这一下
+struct VideoControlButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.88 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.spring(response: 0.24, dampingFraction: 0.68), value: configuration.isPressed)
+    }
+}
+
+/// 自绘进度条：拖动中只更新数值，松手才真正跳转
+struct VideoScrubber: View {
+    let progress: Double
+    var onBegin: () -> Void
+    var onScrub: (Double) -> Void
+    var onCommit: (Double) -> Void
+
+    @State private var dragging = false
+    @State private var localValue: Double = 0
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            let value = dragging ? localValue : min(1, max(0, progress))
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.white.opacity(0.26))
+                    .frame(height: 4)
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: max(4, width * value), height: 4)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: dragging ? 16 : 11, height: dragging ? 16 : 11)
+                    .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
+                    .offset(x: width * value - (dragging ? 8 : 5.5))
+            }
+            .frame(height: 22)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        if !dragging {
+                            dragging = true
+                            onBegin()
+                        }
+                        localValue = min(1, max(0, drag.location.x / width))
+                        onScrub(localValue)
+                    }
+                    .onEnded { _ in
+                        dragging = false
+                        onCommit(localValue)
+                    }
+            )
+        }
+        .frame(height: 22)
+    }
+}
+
+/// AVPlayerLayer 承载视图
+struct PlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+
+    func makeUIView(context: Context) -> PlayerLayerUIView {
+        let view = PlayerLayerUIView()
+        view.backgroundColor = .clear
+        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.player = player
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerLayerUIView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+    }
+}
+
+final class PlayerLayerUIView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 }
 
 /// 大图：系统「实况文本」+ 捏合/双击缩放
@@ -1129,13 +1680,36 @@ struct VideoPlayerContainer: UIViewControllerRepresentable {
 /// 交互完全不对。
 struct ZoomablePhotoView: View {
     let asset: PHAsset
-    var onSingleTap: () -> Void = {}
+    /// 只有当页才跑实况文本识别：VisionKit 分析很吃 CPU，
+    /// 左右两页跟着一起分析，滑动就会一顿一顿的
+    var isCurrent: Bool = true
+    var onSingleTap: (CGPoint) -> Void = { _ in }
     @State private var image: UIImage?
     @State private var scale: CGFloat = 1
     @State private var lastScale: CGFloat = 1
+    // 放大后可以拖着看细节。以前只有缩放没有平移，
+    // 放大到 2 倍就只能盯着中间那一块，手指怎么推都不动
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
 
-    init(asset: PHAsset, onSingleTap: @escaping () -> Void = {}) {
+    // 实况照片：进大图自动播一次，之后长按画面再播
+    @State private var livePhoto: PHLivePhoto?
+    @State private var showLive = false
+    @State private var liveToken = 0
+
+    /// 图片比例和屏幕比例差在 8% 以内就铺满（截图基本无损），
+    /// 差得多（横向长图、4:3 老照片）还是等比完整显示，免得裁掉内容。
+    static func shouldFill(image: UIImage, container: CGSize) -> Bool {
+        guard container.width > 0, container.height > 0,
+              image.size.width > 0, image.size.height > 0 else { return false }
+        let imageAspect = image.size.width / image.size.height
+        let boxAspect = container.width / container.height
+        return abs(imageAspect - boxAspect) / boxAspect <= 0.08
+    }
+
+    init(asset: PHAsset, isCurrent: Bool = true, onSingleTap: @escaping (CGPoint) -> Void = { _ in }) {
         self.asset = asset
+        self.isCurrent = isCurrent
         self.onSingleTap = onSingleTap
         // 同步取首帧：转场一开始就要有画面，不能先白屏再转圈
         _image = State(initialValue: LargeImageCache.firstFrame(for: asset))
@@ -1148,21 +1722,66 @@ struct ZoomablePhotoView: View {
                     LiveTextImageView(
                         image: image,
                         // 放大状态下关掉字框，避免字框不跟随 scaleEffect 而错位
-                        interactionsEnabled: scale <= 1.01
+                        interactionsEnabled: isCurrent && scale <= 1.01,
+                        // 和屏幕比例接近的图（截图）直接铺满，别留两条黑边
+                        fill: Self.shouldFill(image: image, container: geo.size)
                     )
                     .frame(width: geo.size.width, height: geo.size.height)
                     .scaleEffect(scale)
+                    .offset(offset)
                 } else {
                     ProgressView()
+                }
+
+                // 实况照片播放层：盖在静图上面，播完自己退场
+                if showLive, let livePhoto, scale <= 1.01 {
+                    LivePhotoPlayerView(livePhoto: livePhoto, token: liveToken) {
+                        withAnimation(.easeOut(duration: 0.18)) { showLive = false }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .contentShape(Rectangle())
+            // 放大状态下的平移。注意必须挂在 overlay 上、而且只有 scale > 1 时才存在：
+            // 直接 .gesture 挂到页面上时，SwiftUI 会先把横向拖动识别成自己的手势，
+            // 就算 guard 里 1 倍时什么都不做，UIPageViewController 的翻页也已经收不到这次滑动了
+            // —— 表现就是「进大图后左右划不动」。
+            .overlay {
+                if scale > 1.01 {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 8)
+                                .onChanged { value in
+                                    offset = CGSize(
+                                        width: lastOffset.width + value.translation.width,
+                                        height: lastOffset.height + value.translation.height
+                                    )
+                                }
+                                .onEnded { _ in
+                                    lastOffset = clampedOffset(offset, container: geo.size)
+                                    withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.85)) {
+                                        offset = lastOffset
+                                    }
+                                }
+                        )
+                }
+            }
             .simultaneousGesture(
                 MagnificationGesture()
                     .onChanged { v in scale = min(6, max(0.7, lastScale * v)) }
                     .onEnded { _ in
                         lastScale = min(6, max(1, scale))
+                        if lastScale <= 1.01 {
+                            offset = .zero
+                            lastOffset = .zero
+                        } else {
+                            lastOffset = clampedOffset(offset, container: geo.size)
+                            offset = lastOffset
+                        }
                         withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.85)) {
                             scale = lastScale
                         }
@@ -1171,24 +1790,53 @@ struct ZoomablePhotoView: View {
             // 双击放大；单击（未放大时）交给外层切换沉浸模式。
             // 双击写在前面，单击才不会被双击吃掉
             .onTapGesture(count: 2) {
+                let target: CGFloat = scale > 1 ? 1 : 2.5
                 withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.85)) {
-                    scale = scale > 1 ? 1 : 2.5
+                    scale = target
+                    if target <= 1 { offset = .zero }
                 }
-                lastScale = scale
+                lastScale = target
+                if target <= 1 {
+                    offset = .zero
+                    lastOffset = .zero
+                }
             }
-            .onTapGesture(count: 1) {
+            .onTapGesture(count: 1, coordinateSpace: .global) { point in
                 // 放大状态点一下先缩回原尺寸，再点才藏工具栏
                 if scale > 1.01 {
                     withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.85)) {
                         scale = 1
+                        offset = .zero
                     }
                     lastScale = 1
+                    offset = .zero
+                    lastOffset = .zero
                 } else {
-                    onSingleTap()
+                    onSingleTap(point)
                 }
             }
+            // 实况照片：长按画面再播一次（静图那套缩放 / 实况文本手势都不受影响）
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.5).onEnded { _ in
+                    replayLivePhoto()
+                }
+            )
         }
+        // 这一页是 UIPageViewController 里的独立 HostingController，
+        // 不给 ignoresSafeArea 的话它会按安全区收边，geo 只有 ≈812 高，
+        // 截图那种和屏幕同比例的图就会在上下各留一条（沉浸态看是黑边）。
+        .ignoresSafeArea()
         .task(id: asset.localIdentifier) {
+            // 换图时清掉上一张的缩放状态
+            scale = 1
+            lastScale = 1
+            offset = .zero
+            lastOffset = .zero
+            livePhoto = nil
+            showLive = false
+            if asset.mediaSubtypes.contains(.photoLive) {
+                loadLivePhoto(autoPlay: isCurrent)
+            }
             // 缓存里已经有高清版就直接用，省掉一次解码
             if let cached = LargeImageCache.cached(asset.localIdentifier), cached.size.width >= 1200 {
                 image = cached
@@ -1211,6 +1859,91 @@ struct ZoomablePhotoView: View {
                 if !degraded { LargeImageCache.store(img, for: asset.localIdentifier) }
                 DispatchQueue.main.async { image = img }
             }
+        }
+    }
+
+    /// 把位移限制在「放大后仍然盖住可视区」的范围内，
+    /// 免得把照片拖出屏幕只剩一片底色。
+    private func clampedOffset(_ value: CGSize, container: CGSize) -> CGSize {
+        let overflowX = max(0, (container.width * scale - container.width) / 2)
+        let overflowY = max(0, (container.height * scale - container.height) / 2)
+        return CGSize(
+            width: min(overflowX, max(-overflowX, value.width)),
+            height: min(overflowY, max(-overflowY, value.height))
+        )
+    }
+
+    // MARK: - 实况照片
+
+    /// 取 PHLivePhoto（含那段 1.5 秒的短视频），取到后按需自动播一次
+    private func loadLivePhoto(autoPlay: Bool) {
+        let options = PHLivePhotoRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.deliveryMode = .highQualityFormat
+        PHImageManager.default().requestLivePhoto(
+            for: asset,
+            targetSize: CGSize(width: 1400, height: 1400),
+            contentMode: .aspectFit,
+            options: options
+        ) { photo, _ in
+            guard let photo else { return }
+            DispatchQueue.main.async {
+                // 期间可能已经翻到别的照片了，别把旧图塞进来
+                guard self.asset.mediaSubtypes.contains(.photoLive) else { return }
+                livePhoto = photo
+                if autoPlay { replayLivePhoto() }
+            }
+        }
+    }
+
+    private func replayLivePhoto() {
+        guard livePhoto != nil, scale <= 1.01, isCurrent else { return }
+        liveToken += 1
+        withAnimation(.easeIn(duration: 0.12)) { showLive = true }
+    }
+}
+
+/// 实况照片播放层：系统 PHLivePhotoView 负责解码和播放，
+/// 我们只负责「开始播 / 播完退场」这一层调度。
+struct LivePhotoPlayerView: UIViewRepresentable {
+    let livePhoto: PHLivePhoto
+    /// 每次 +1 就重新播一遍（同一张 Live Photo 连点两下也要能重放）
+    let token: Int
+    var onEnd: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onEnd: onEnd) }
+
+    func makeUIView(context: Context) -> PHLivePhotoView {
+        let view = PHLivePhotoView()
+        view.contentMode = .scaleAspectFit
+        view.delegate = context.coordinator
+        view.isMuted = true
+        view.livePhoto = livePhoto
+        return view
+    }
+
+    func updateUIView(_ uiView: PHLivePhotoView, context: Context) {
+        context.coordinator.onEnd = onEnd
+        if uiView.livePhoto !== livePhoto {
+            uiView.livePhoto = livePhoto
+        }
+        if context.coordinator.lastToken != token {
+            context.coordinator.lastToken = token
+            uiView.startPlayback(with: .full)
+        }
+    }
+
+    final class Coordinator: NSObject, PHLivePhotoViewDelegate {
+        var lastToken = -1
+        var onEnd: () -> Void
+
+        init(onEnd: @escaping () -> Void) {
+            self.onEnd = onEnd
+        }
+
+        func livePhotoView(_ livePhotoView: PHLivePhotoView,
+                           didEndPlaybackWith playbackStyle: PHLivePhotoViewPlaybackStyle) {
+            DispatchQueue.main.async { [weak self] in self?.onEnd() }
         }
     }
 }
@@ -1251,7 +1984,8 @@ final class LiveTextContainer: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func setImage(_ image: UIImage, interactionsEnabled: Bool) {
+    func setImage(_ image: UIImage, interactionsEnabled: Bool, fill: Bool = false) {
+        imageView.contentMode = fill ? .scaleAspectFill : .scaleAspectFit
         imageView.isUserInteractionEnabled = interactionsEnabled
         interaction.preferredInteractionTypes = interactionsEnabled ? .automatic : []
 
@@ -1320,13 +2054,15 @@ final class LiveTextContainer: UIView {
 struct LiveTextImageView: UIViewRepresentable {
     let image: UIImage
     var interactionsEnabled: Bool = true
+    /// true = 铺满容器（截图这种和屏幕同比例的不留黑边）
+    var fill: Bool = false
 
     func makeUIView(context: Context) -> LiveTextContainer {
         LiveTextContainer()
     }
 
     func updateUIView(_ uiView: LiveTextContainer, context: Context) {
-        uiView.setImage(image, interactionsEnabled: interactionsEnabled)
+        uiView.setImage(image, interactionsEnabled: interactionsEnabled, fill: fill)
     }
 
     static func dismantleUIView(_ uiView: LiveTextContainer, coordinator: ()) {

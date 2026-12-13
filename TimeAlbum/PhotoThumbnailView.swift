@@ -127,11 +127,15 @@ actor ThumbnailGate {
 /// 单个照片缩略图：从 PHAsset 异步加载
 struct PhotoThumbnailView: View {
     let asset: PHAsset
+    /// 按格子实际像素要图：3 列时格子大、5~8 列时格子小，
+    /// 一律取 384 在列数多的时候是纯浪费（解码面积翻几倍）。
+    var pixelTarget: CGFloat = 384
     @State private var image: UIImage?
     @State private var requestID: PHImageRequestID?
 
-    init(asset: PHAsset) {
+    init(asset: PHAsset, pixelTarget: CGFloat = 384) {
         self.asset = asset
+        self.pixelTarget = pixelTarget
         // 先同步取缓存：网格因捏合重建时不会闪白
         _image = State(initialValue: ThumbnailCache.shared.object(
             forKey: asset.localIdentifier as NSString
@@ -169,9 +173,9 @@ struct PhotoThumbnailView: View {
                 return
             }
 
-            // 按实际显示尺寸再留点余量：5 列每格 ≈ 78pt × 3 倍屏 ≈ 234px，
-            // 按 384px 取图，格子像素对齐后边缘是利的，不会发虚。
-            let target = CGSize(width: 384, height: 384)
+            // 按实际显示尺寸再留点余量：格子边长 × 3 倍屏，最少 220、最多 512
+            let side = min(512, max(220, pixelTarget))
+            let target = CGSize(width: side, height: side)
             let loaded = await PhotoImageLoader.load(asset, target: target)
 
             await ThumbnailGate.shared.release()

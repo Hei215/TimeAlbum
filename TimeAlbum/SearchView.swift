@@ -2,109 +2,137 @@ import SwiftUI
 import Photos
 
 /// 视觉识别搜索界面：搜物体/场景、图中文字、日期地点
-struct SearchView: View {
-    @ObservedObject var photoManager: PhotoManager
-    @StateObject private var search = PhotoSearch()
-    @Environment(\.dismiss) private var dismiss
-    @State private var query = ""
-    @State private var allAssets: [PHAsset] = []
-    @State private var previewAsset: IdentifiableAsset?
+/// 搜索结果面板：挂在相册页里原地展开，不再整页弹层。
+/// 只负责「结果长什么样」，滚动交给外层 ScrollView。
+struct SearchResultsPane: View {
+    @ObservedObject var search: PhotoSearch
+    let allAssets: [PHAsset]
+    @Binding var query: String
+    var onSelect: (PHAsset) -> Void
+    /// 索引中途取消：停任务，已识别的结果留着
+    var onCancelIndex: () -> Void = {}
+    /// 断点续建
+    var onContinueIndex: () -> Void = {}
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 4)
     private let hotWords = ["猫", "海", "食物", "日落", "咖啡", "汽车", "花", "生日"]
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                // 搜索框
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("搜图中物体 / 文字 / 日期地点", text: $query)
-                        .textFieldStyle(.plain)
-                        .autocorrectionDisabled()
-                    if !query.isEmpty {
-                        Button { query = "" } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .padding(12)
-                .liquidGlass(RoundedRectangle(cornerRadius: 14), interactive: true)
-                .padding(.horizontal, 14)
-                .padding(.top, 8)
-
-                contentBody
-            }
-            .navigationTitle("搜索")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
-                }
-            }
-        }
-        .task {
-            // 汇总所有未删除照片
-            var arr: [PHAsset] = []
-            for g in photoManager.groups { arr.append(contentsOf: g.assets) }
-            allAssets = arr
-            // 后台建立识别索引（首次较慢，之后走缓存）
-            await search.buildIndex(assets: arr)
-        }
-        .onChange(of: query) { _, new in
-            Task { await search.search(query: new, in: allAssets) }
-        }
-        .fullScreenCover(item: $previewAsset) { wrapper in
-            SimplePhotoViewer(asset: wrapper.asset, onClose: { previewAsset = nil })
-        }
-    }
-
-    @ViewBuilder
-    private var contentBody: some View {
         if search.isIndexing {
-            VStack(spacing: 16) {
+            VStack(spacing: 14) {
                 ProgressView()
-                Text("正在识别照片内容 \(search.indexedCount)/\(allAssets.count)…")
-                    .font(.subheadline).foregroundStyle(.secondary)
-                Text("首次建立索引较慢，之后搜索会很快")
-                    .font(.caption).foregroundStyle(.tertiary)
+                Text("正在识别照片内容 \(search.indexedCount)/\(max(1, allAssets.count))")
+                    .font(.system(size: 15, weight: .medium))
+                    .monospacedDigit()
+                Text("还剩 \(search.pendingCount) 张，随时可以取消，下次从这儿接着建")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button(role: .destructive) {
+                    onCancelIndex()
+                } label: {
+                    Text("取消索引")
+                        .font(.system(size: 14, weight: .medium))
+                        .padding(.horizontal, 18)
+                        .frame(height: 36)
+                        .liquidGlass(Capsule(), tint: Color.red.opacity(0.10), interactive: true)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if query.trimmingCharacters(in: .whitespaces).isEmpty {
-            // 热门搜索
+            .frame(maxWidth: .infinity)
+            .padding(.top, 140)
+        } else if search.pendingCount > 0 && query.trimmingCharacters(in: .whitespaces).isEmpty {
             VStack(alignment: .leading, spacing: 14) {
-                Text("热门搜索").font(.headline).padding(.horizontal, 4)
+                // 上次没建完：不自动重跑，给一个明确的「继续」
+                Button {
+                    onContinueIndex()
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.clockwise.circle.fill")
+                            .font(.system(size: 22))
+                            .foregroundStyle(Color.accentColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("继续索引 \(search.pendingCount) 张")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.primary)
+                            Text("已建立 \(search.indexedTotal) 张的识别结果")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(height: 62)
+                    .liquidGlass(RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: true)
+                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Text("热门搜索")
+                    .font(.system(size: 15, weight: .semibold))
+                    .padding(.horizontal, 4)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 10) {
                     ForEach(hotWords, id: \.self) { w in
                         Button { query = w } label: {
-                            Text(w).font(.subheadline).padding(.vertical, 10)
+                            Text(w)
+                                .font(.system(size: 14))
+                                .padding(.vertical, 10)
                                 .frame(maxWidth: .infinity)
                                 .liquidGlass(RoundedRectangle(cornerRadius: 12), interactive: true)
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                Spacer()
-                Text("用 Vision 框架识别：物体/场景 · 图中文字 · 日期地点")
-                    .font(.caption).foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity).multilineTextAlignment(.center)
+                Text("识别范围：物体 / 场景 · 图中文字 · 日期地点")
+                    .font(.system(size: 12)).foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 18)
             }
-            .padding()
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+        } else if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("热门搜索")
+                    .font(.system(size: 15, weight: .semibold))
+                    .padding(.horizontal, 4)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 10) {
+                    ForEach(hotWords, id: \.self) { w in
+                        Button { query = w } label: {
+                            Text(w)
+                                .font(.system(size: 14))
+                                .padding(.vertical, 10)
+                                .frame(maxWidth: .infinity)
+                                .liquidGlass(RoundedRectangle(cornerRadius: 12), interactive: true)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                Text("识别范围：物体 / 场景 · 图中文字 · 日期地点")
+                    .font(.system(size: 12)).foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 18)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
         } else if search.results.isEmpty {
             VStack(spacing: 12) {
-                Image(systemName: "magnifyingglass").font(.system(size: 48)).foregroundStyle(.secondary)
-                Text("没有找到与「\(query)」相关的照片").font(.subheadline).foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").font(.system(size: 44)).foregroundStyle(.secondary)
+                Text("没有找到与「\(query)」相关的照片")
+                    .font(.system(size: 14)).foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 140)
         } else {
-            ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("找到 \(search.results.count) 张")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 4)
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
                 LazyVGrid(columns: columns, spacing: 2) {
                     ForEach(search.results, id: \.asset.localIdentifier) { item in
-                        Button { previewAsset = IdentifiableAsset(item.asset) } label: {
+                        Button { onSelect(item.asset) } label: {
                             ZStack(alignment: .topLeading) {
                                 PhotoThumbnailView(asset: item.asset)
                                     .aspectRatio(1, contentMode: .fill)
@@ -121,7 +149,9 @@ struct SearchView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.horizontal, 2)
             }
+            .padding(.top, 6)
         }
     }
 
