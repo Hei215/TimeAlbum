@@ -225,12 +225,7 @@ struct SettingsView: View {
 
                 // MARK: 外观
                 Section {
-                    Picker("主题", selection: $theme) {
-                        Text("跟随系统").tag(0)
-                        Text("浅色").tag(1)
-                        Text("深色").tag(2)
-                    }
-                    .pickerStyle(.segmented)
+                    TASegmented(value: $theme, items: [(0, "跟随系统"), (1, "浅色"), (2, "深色")])
                 } header: {
                     Text("外观")
                 }
@@ -239,11 +234,7 @@ struct SettingsView: View {
                 Section {
                     Toggle("主界面模糊背景", isOn: $mainBlur)
                     if mainBlur {
-                        Picker("背景图片", selection: $mainSource) {
-                            Text("最近一张照片").tag(0)
-                            Text("自定义图片").tag(1)
-                        }
-                        .pickerStyle(.segmented)
+                        TASegmented(value: $mainSource, items: [(0, "最近一张照片"), (1, "自定义图片")])
                         .onChange(of: mainSource) { _, newValue in
                             if newValue == 0 { mainPickerItem = nil }
                         }
@@ -287,12 +278,7 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                                 .frame(width: 34, alignment: .trailing)
                         }
-                        Picker("模糊样式", selection: $blurStyle) {
-                            Text("纯模糊").tag(0)
-                            Text("磨砂白").tag(1)
-                            Text("磨砂暗").tag(2)
-                        }
-                        .pickerStyle(.segmented)
+                        TASegmented(value: $blurStyle, items: [(0, "纯模糊"), (1, "磨砂白"), (2, "磨砂暗")])
                     }
                 } header: {
                     Text("背景")
@@ -304,11 +290,7 @@ struct SettingsView: View {
                 Section {
                     Toggle("显示启动遮罩", isOn: $splashEnabled)
 
-                    Picker("背景来源", selection: $splashSource) {
-                        Text("第一张照片").tag(0)
-                        Text("自定义图片").tag(1)
-                    }
-                    .pickerStyle(.segmented)
+                    TASegmented(value: $splashSource, items: [(0, "第一张照片"), (1, "自定义图片")])
                     .onChange(of: splashSource) { _, newValue in
                         if newValue == 0 { pickerItem = nil }
                     }
@@ -349,12 +331,7 @@ struct SettingsView: View {
                             .frame(width: 34, alignment: .trailing)
                     }
 
-                    Picker("模糊样式", selection: $blurStyle) {
-                        Text("纯模糊").tag(0)
-                        Text("磨砂白").tag(1)
-                        Text("磨砂暗").tag(2)
-                    }
-                    .pickerStyle(.segmented)
+                    TASegmented(value: $blurStyle, items: [(0, "纯模糊"), (1, "磨砂白"), (2, "磨砂暗")])
 
                     Toggle("图标动画", isOn: $iconAnim)
                 } header: {
@@ -365,12 +342,7 @@ struct SettingsView: View {
 
                 // MARK: 网格
                 Section {
-                    Picker("列数", selection: $columns) {
-                        ForEach(3...8, id: \.self) { n in
-                            Text("\(n) 列").tag(n)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+                    TASegmented(value: $columns, items: (3...8).map { ($0, "\($0) 列") })
 
                     Toggle("视频时长角标", isOn: $showDuration)
 
@@ -734,7 +706,12 @@ struct SupportSheet: View {
 /// 没有后台轮询、不上传任何数据。
 enum UpdateChecker {
     static let repoAPI = URL(string: "https://api.github.com/repos/Hei215/TimeAlbum/releases/latest")!
-    static let githubDownload = URL(string: "https://github.com/Hei215/TimeAlbum/releases/latest")!
+    /// 直链安装包：放在项目自己的 Pages 上（docs/files/TimeAlbum-latest-unsigned.ipa，每次发版覆盖）。
+    /// 以前这儿指向 GitHub 的发布页 —— 点一下先跳网页，还得再找 asset 点一次，
+    /// 手机上多这一步很容易被当成「下载没反应」。现在点一下就是文件本身。
+    static let directDownload = URL(string: "https://hei215.github.io/TimeAlbum/files/TimeAlbum-latest-unsigned.ipa")!
+    /// 发布页（写更新日志、看历史版本时用），不再当下载入口
+    static let releasePage = URL(string: "https://github.com/Hei215/TimeAlbum/releases/latest")!
     static let panDownload = URL(string: "https://pan.baidu.com/s/1G1dkYoTE1w6tvhchP7zwUw?pwd=8Ss6")!
 
     struct Release {
@@ -901,9 +878,9 @@ struct UpdateCheckSheet: View {
 
                     if isNewer {
                         VStack(spacing: 10) {
-                            downloadButton("在 GitHub 下载",
-                                           system: "chevron.left.forwardslash.chevron.right",
-                                           url: UpdateChecker.githubDownload, filled: true)
+                            downloadButton("直接下载安装包",
+                                           system: "arrow.down.circle",
+                                           url: UpdateChecker.directDownload, filled: true)
                             downloadButton("在百度网盘下载",
                                            system: "externaldrive.badge.icloud",
                                            url: UpdateChecker.panDownload, filled: false)
@@ -1085,4 +1062,66 @@ struct RowPressButtonStyle: ButtonStyle {
 
 extension ButtonStyle where Self == RowPressButtonStyle {
     static var tintedRow: RowPressButtonStyle { RowPressButtonStyle() }
+}
+
+
+// MARK: - 分段控件
+
+/// 设置页自己的分段控件。
+///
+/// 为什么不用系统的 `.pickerStyle(.segmented)`：设置页底下压着主界面的模糊背景，
+/// 系统分段控件在 iOS 26 上是玻璃材质，轨道和选中块几乎同色 ——
+/// 看起来就是「按钮和背景一个颜色」，选没选中完全分不出来。
+/// 这条自己画：浅灰轨道 + 白色滑块 + 一点投影，放任何背景上都立得住。
+struct TASegmented<Value: Hashable>: View {
+    @Binding var value: Value
+    let items: [(value: Value, title: String)]
+    @Namespace private var ns
+
+    init(value: Binding<Value>, items: [(Value, String)]) {
+        self._value = value
+        self.items = items.map { (value: $0.0, title: $0.1) }
+    }
+
+    private var fontSize: CGFloat { items.count > 4 ? 12 : 13 }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(items.indices, id: \.self) { i in
+                let item = items[i]
+                let selected = item.value == value
+                Button {
+                    guard !selected else { return }
+                    withAnimation(.snappy(duration: 0.22)) { value = item.value }
+                } label: {
+                    Text(item.title)
+                        .font(.system(size: fontSize, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? Color.primary : Color.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 30)
+                        .background {
+                            if selected {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                                    .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+                                    .matchedGeometryEffect(id: "seg", in: ns)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.primary.opacity(0.07))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                )
+        )
+    }
 }

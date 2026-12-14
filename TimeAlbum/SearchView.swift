@@ -9,7 +9,7 @@ struct SearchResultsPane: View {
     let allAssets: [PHAsset]
     @Binding var query: String
     var onSelect: (PHAsset) -> Void
-    /// 索引中途取消：停任务，已识别的结果留着
+    /// 索引中途停止：停任务，已识别的结果留着
     var onCancelIndex: () -> Void = {}
     /// 断点续建
     var onContinueIndex: () -> Void = {}
@@ -19,103 +19,32 @@ struct SearchResultsPane: View {
 
     var body: some View {
         if search.isIndexing {
-            VStack(spacing: 14) {
-                ProgressView()
-                Text("正在识别照片内容 \(search.indexedCount)/\(max(1, allAssets.count))")
-                    .font(.system(size: 15, weight: .medium))
-                    .monospacedDigit()
-                Text("还剩 \(search.pendingCount) 张，随时可以取消，下次从这儿接着建")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                Button(role: .destructive) {
-                    onCancelIndex()
-                } label: {
-                    Text("取消索引")
-                        .font(.system(size: 14, weight: .medium))
-                        .padding(.horizontal, 18)
-                        .frame(height: 36)
-                        .liquidGlass(Capsule(), tint: Color.red.opacity(0.10), interactive: true)
-                }
-                .buttonStyle(.plain)
-                .padding(.top, 4)
+            // 建索引时不挡别的：顶上一条进度卡（自带「停止」），下面照旧给热门搜索
+            VStack(alignment: .leading, spacing: 14) {
+                indexCard
+                    .padding(.horizontal, 12)
+                hotWordsSection
             }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 140)
+            .padding(.top, 10)
         } else if search.pendingCount > 0 && query.trimmingCharacters(in: .whitespaces).isEmpty {
             VStack(alignment: .leading, spacing: 14) {
-                // 上次没建完：不自动重跑，给一个明确的「继续」
+                // 上次没建完：不自动重跑，点这张卡就接着建
                 Button {
                     onContinueIndex()
                 } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "arrow.clockwise.circle.fill")
-                            .font(.system(size: 22))
-                            .foregroundStyle(Color.accentColor)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("继续索引 \(search.pendingCount) 张")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.primary)
-                            Text("已建立 \(search.indexedTotal) 张的识别结果")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.horizontal, 16)
-                    .frame(height: 62)
-                    .liquidGlass(RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: true)
-                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    indexCard
+                        .padding(.horizontal, 12)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
-                Text("热门搜索")
-                    .font(.system(size: 15, weight: .semibold))
-                    .padding(.horizontal, 4)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 10) {
-                    ForEach(hotWords, id: \.self) { w in
-                        Button { query = w } label: {
-                            Text(w)
-                                .font(.system(size: 14))
-                                .padding(.vertical, 10)
-                                .frame(maxWidth: .infinity)
-                                .liquidGlass(RoundedRectangle(cornerRadius: 12), interactive: true)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                Text("识别范围：物体 / 场景 · 图中文字 · 日期地点")
-                    .font(.system(size: 12)).foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 18)
+                hotWordsSection
             }
-            .padding(.horizontal, 12)
             .padding(.top, 10)
         } else if query.trimmingCharacters(in: .whitespaces).isEmpty {
             VStack(alignment: .leading, spacing: 14) {
-                Text("热门搜索")
-                    .font(.system(size: 15, weight: .semibold))
-                    .padding(.horizontal, 4)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 10) {
-                    ForEach(hotWords, id: \.self) { w in
-                        Button { query = w } label: {
-                            Text(w)
-                                .font(.system(size: 14))
-                                .padding(.vertical, 10)
-                                .frame(maxWidth: .infinity)
-                                .liquidGlass(RoundedRectangle(cornerRadius: 12), interactive: true)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                Text("识别范围：物体 / 场景 · 图中文字 · 日期地点")
-                    .font(.system(size: 12)).foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 18)
+                hotWordsSection
             }
-            .padding(.horizontal, 12)
             .padding(.top, 10)
         } else if search.results.isEmpty {
             VStack(spacing: 12) {
@@ -153,6 +82,95 @@ struct SearchResultsPane: View {
             }
             .padding(.top, 6)
         }
+    }
+
+    // MARK: - 索引卡
+
+    /// 同一张卡两种状态：
+    /// - 停着：显示还剩多少张，点一下就接着建；
+    /// - 建着：显示进度，右边一颗「停止」，随时能停，进度已经落盘。
+    private var indexCard: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                if search.isIndexing {
+                    ProgressView().controlSize(.small)
+                        .frame(width: 22, height: 22)
+                } else {
+                    Image(systemName: "arrow.clockwise.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .frame(width: 22, height: 22)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(search.isIndexing
+                     ? "正在识别 \(search.indexedCount)/\(max(1, allAssets.count))"
+                     : "继续索引 \(search.pendingCount) 张")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .monospacedDigit()
+                Text(search.isIndexing
+                     ? "还剩 \(search.pendingCount) 张，随时可以停"
+                     : "已建立 \(search.indexedTotal) 张的识别结果")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+
+            Spacer(minLength: 6)
+
+            if search.isIndexing {
+                Button {
+                    onCancelIndex()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "stop.fill").font(.system(size: 10, weight: .bold))
+                        Text("停止").font(.system(size: 13, weight: .medium))
+                    }
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(Capsule().fill(Color.red.opacity(0.12)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            } else {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 62)
+        .liquidGlass(RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: !search.isIndexing)
+    }
+
+    // MARK: - 热门搜索
+
+    private var hotWordsSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("热门搜索")
+                .font(.system(size: 15, weight: .semibold))
+                .padding(.horizontal, 4)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 10) {
+                ForEach(hotWords, id: \.self) { w in
+                    Button { query = w } label: {
+                        Text(w)
+                            .font(.system(size: 14))
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity)
+                            .liquidGlass(RoundedRectangle(cornerRadius: 12), interactive: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Text("识别范围：物体 / 场景 · 图中文字 · 日期地点")
+                .font(.system(size: 12)).foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 18)
+        }
+        .padding(.horizontal, 12)
     }
 
     private func kindColor(_ kind: String) -> Color {

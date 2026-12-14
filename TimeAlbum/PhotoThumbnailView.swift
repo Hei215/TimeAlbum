@@ -92,6 +92,29 @@ enum PhotoImageLoader {
             }
         }
     }
+
+    /// 大图：要最高质量、允许走 iCloud 下载（回收站里的照片也可能还没落到本地）
+    static func loadFull(_ asset: PHAsset) async -> UIImage? {
+        await withCheckedContinuation { cont in
+            let once = ResumeOnce(cont)
+            let options = PHImageRequestOptions()
+            options.isNetworkAccessAllowed = true
+            options.deliveryMode = .highQualityFormat
+            options.resizeMode = .exact
+            options.version = .current
+            PHImageManager.default().requestImage(
+                for: asset, targetSize: PHImageManagerMaximumSize,
+                contentMode: .aspectFit, options: options
+            ) { image, info in
+                if let info {
+                    let degraded = info[PHImageResultIsDegradedKey] as? Bool ?? false
+                    // 大图允许先到中间帧：先给用户看到，后面清晰版再覆盖会闪，所以只在最后一张恢复
+                    if degraded { return }
+                }
+                once.finish(image)
+            }
+        }
+    }
 }
 
 /// 缩略图请求闸门：同时最多 8 个在跑。

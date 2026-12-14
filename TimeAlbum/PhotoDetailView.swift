@@ -17,8 +17,13 @@ import AVFoundation
 /// 播放器实例和播放进度都能留住。
 final class DetailChrome: ObservableObject {
     @Published var visible = true
-    func toggle() { visible.toggle() }
-    func show() { if !visible { visible = true } }
+    /// 每次「用户动了一下」加一。自动收起靠监听它重新计时，
+    /// 这样点播放、拖进度、翻页都不会被计时器半路打断。
+    @Published var interaction = 0
+    func toggle() { visible.toggle(); interaction += 1 }
+    func show() { if !visible { visible = true }; interaction += 1 }
+    func hide() { if visible { visible = false } }
+    func touch() { interaction += 1 }
 }
 
 /// 大图查看器（iOS 27 液态玻璃简约风）
@@ -276,6 +281,18 @@ struct PhotoDetailView: View {
             updatePlaceName()
             scheduleDetailCoach()
         }
+        // 沉浸模式自动收起：界面亮着 3.5 秒没有任何操作，就把顶栏、底部工具栏、
+        // 播放控件和状态栏一起收掉，只剩画面（和系统相册一样）。
+        // 以前只有「点画面空白处」这一种藏法，而视频页中间那颗播放键正好压在画面正中，
+        // 用户点了半天只是暂停 / 播放，界面一直挂着不消失；视频还占满整屏，
+        // 状态栏就直接叠在画面上。现在改成静置自动收起 + 一动就重新计时。
+        .task(id: chrome.interaction) {
+            guard chrome.visible else { return }
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled, chrome.visible else { return }
+            withAnimation(.easeInOut(duration: 0.28)) { chrome.hide() }
+        }
+        .onChange(of: currentIndex) { _, _ in chrome.touch() }
         .overlay {
             if showDetailCoach {
                 detailCoachBubble
@@ -1492,9 +1509,9 @@ struct VideoPlayerView: View {
             Spacer(minLength: 0)
 
             HStack(spacing: 46) {
-                skipButton("gobackward.10") { playback.skip(-10) }
+                skipButton("gobackward.10") { playback.skip(-10); chrome.touch() }
                 playPauseButton
-                skipButton("goforward.10") { playback.skip(10) }
+                skipButton("goforward.10") { playback.skip(10); chrome.touch() }
             }
 
             Spacer(minLength: 0)
@@ -1511,7 +1528,7 @@ struct VideoPlayerView: View {
     }
 
     private var playPauseButton: some View {
-        Button { playback.toggle() } label: {
+        Button { playback.toggle(); chrome.touch() } label: {
             Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
                 .font(.system(size: 27, weight: .semibold))
                 .foregroundStyle(.white)
@@ -1549,7 +1566,7 @@ struct VideoPlayerView: View {
 
             VideoScrubber(
                 progress: playback.duration > 0 ? playback.currentTime / playback.duration : 0,
-                onBegin: { playback.beginSeek() },
+                onBegin: { playback.beginSeek(); chrome.touch() },
                 onScrub: { playback.scrub(to: $0) },
                 onCommit: { _ in playback.commitSeek() }
             )
@@ -1575,7 +1592,7 @@ struct VideoPlayerView: View {
                 .foregroundStyle(.white.opacity(0.85))
                 .frame(width: 44, alignment: .trailing)
 
-            Button { playback.toggleMute() } label: {
+            Button { playback.toggleMute(); chrome.touch() } label: {
                 Image(systemName: playback.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white)
