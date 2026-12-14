@@ -267,6 +267,10 @@ struct PhotoDetailView: View {
         .enableSwipeBack()
         // 看图时隐藏系统标签栏（iOS 26 的 TabView 不会像 UIKit 那样自动隐藏）
         .toolbar(.hidden, for: .tabBar)
+        // 沉浸态把状态栏和底部横条一起收掉：截图这类满屏比例的图，
+        // 顶到屏幕最上面时时间、信号会直接压在图上，看着像叠了一层。
+        .statusBarHidden(!chromeVisible)
+        .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
         .onAppear {
             favoriteIDs = FavoritesStore.load()
             updatePlaceName()
@@ -1499,6 +1503,10 @@ struct VideoPlayerView: View {
                 .padding(.horizontal, 24)
                 .padding(.bottom, controlsBottom)
         }
+        // 沉浸态（顶栏和工具栏收起）时播放控件一起淡出，画面只剩视频；
+        // 再点一下画面整套回来。不加 allowsHitTesting 的话，隐形的按钮还会吃触摸。
+        .opacity(chrome.visible ? 1 : 0)
+        .allowsHitTesting(chrome.visible)
         .animation(.easeInOut(duration: 0.22), value: chrome.visible)
     }
 
