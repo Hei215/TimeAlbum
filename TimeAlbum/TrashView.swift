@@ -20,6 +20,8 @@ struct TrashView: View {
     /// 大图用 item 方式弹出：过去用 isPresented + 独立数组，cover 会在数组还没写进去时
     /// 先建一次视图，结果打开是纯黑一片（没有图、没有缩略条、标题退回「最近删除」）。
     @State private var viewerPayload: ViewerPayload?
+    /// 和主页同一套缩放转场的命名空间
+    @Namespace private var viewerNamespace
 
     /// 网格的列数跟主页共用同一个设置（设置 › 网格 › 列数）
     @AppStorage(TAKeys.columns) private var gridColumnsSetting = 5
@@ -38,10 +40,22 @@ struct TrashView: View {
                 content
             }
         }
+        .task {
+            #if DEBUG
+            // 调试：直接打开第一张的大图（点按坐标不稳定，截图验证用）
+            guard ProcessInfo.processInfo.environment["TA_OPEN_TRASH"] == "1", viewerPayload == nil else { return }
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
+            for _ in 0..<20 {
+                if let first = photoManager.trashedPhotos.first { openViewer(first); return }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+            #endif
+        }
         .navigationTitle(selectMode ? "已选 \(selectedIDs.count) 项" : "最近删除")
         .navigationBarTitleDisplayMode(.inline)
         // 多选时把底部「相册 / 相簿 / 回收站」收掉，位置让给还原 / 删除
-        .toolbar(selectMode ? .hidden : .visible, for: .tabBar)
+        // 进大图时也要收底栏（子视图上的 toolbar 隐藏会被这层覆盖，只能在这里一起判断）
+        .toolbar(selectMode || viewerPayload != nil ? .hidden : .visible, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 if selectMode {
@@ -110,11 +124,13 @@ struct TrashView: View {
         } message: {
             Text(errorMessage ?? "")
         }
-        .fullScreenCover(item: $viewerPayload) { payload in
+        // 和主页一样走导航推入 + 系统 zoom 转场：从点中的格子放大进来、退出缩回去。
+        // 之前用 fullScreenCover，默认是从屏幕底部往上推，而且自绘返回键在玻璃上点不动。
+        .navigationDestination(item: $viewerPayload) { payload in
             TrashViewer(
                 items: payload.items,
                 startIndex: payload.start,
-                onClose: { viewerPayload = nil },
+                namespace: viewerNamespace,
                 onRestore: { item in await restoreAndSync(item) },
                 onDelete: { item in await deleteAndSync(item) }
             )
@@ -402,6 +418,9 @@ struct TrashView: View {
         }
         .frame(width: size, height: size)
         .contentShape(Rectangle())
+        .matchedTransitionSource(id: item.id, in: viewerNamespace) { source in
+            source.clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+        }
         .onTapGesture {
             if selectMode { toggleSelection(item) } else { openViewer(item) }
         }
@@ -576,10 +595,15 @@ struct TrashView: View {
 }
 
 /// 大图打开时带过去的一份快照
-struct ViewerPayload: Identifiable {
+struct ViewerPayload: Identifiable, Hashable {
     let id = UUID()
     var items: [TrashedPhoto]
     var start: Int
+
+    // navigationDestination(item:) 要求 Hashable；照片本身不可哈希，
+    // 这里只用一次性 UUID 区分「哪一次打开」，内容不参与比较。
+    static func == (lhs: ViewerPayload, rhs: ViewerPayload) -> Bool { lhs.id == rhs.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
 }
 
 // MARK: - 大图查看器
@@ -589,17 +613,22 @@ struct ViewerPayload: Identifiable {
 struct TrashViewer: View {
     @State private var items: [TrashedPhoto]
     @State private var index: Int
-    let onClose: () -> Void
+    let namespace: Namespace.ID
     let onRestore: (TrashedPhoto) async -> Bool
     let onDelete: (TrashedPhoto) async -> Bool
 
-    init(items: [TrashedPhoto], startIndex: Int,
-         onClose: @escaping () -> Void,
+    @Environment(\.dismiss) private var dismiss
+    /// 缩放转场的源 id：从哪一格放大进来，退出就缩回哪一格（翻页后跟着换）
+    @State private var zoomID: String
+
+    init(items: [TrashedPhoto], startIndex: Int, namespace: Namespace.ID,
          onRestore: @escaping (TrashedPhoto) async -> Bool,
          onDelete: @escaping (TrashedPhoto) async -> Bool) {
         _items = State(initialValue: items)
-        _index = State(initialValue: min(max(0, startIndex), max(0, items.count - 1)))
-        self.onClose = onClose
+        let start = min(max(0, startIndex), max(0, items.count - 1))
+        _index = State(initialValue: start)
+        _zoomID = State(initialValue: items.indices.contains(start) ? items[start].id : "")
+        self.namespace = namespace
         self.onRestore = onRestore
         self.onDelete = onDelete
     }
@@ -615,25 +644,45 @@ struct TrashViewer: View {
         return items[index]
     }
 
+    /// ScrollView 分页的落点绑定：读写都直接落到 index 上
+    private var pageBinding: Binding<Int?> {
+        Binding(get: { index }, set: { if let v = $0 { index = v } })
+    }
+
+    private func toggleChrome() {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["TA_KEEP_CHROME"] == "1" { return }
+        #endif
+        withAnimation(.easeInOut(duration: 0.22)) { chromeVisible.toggle() }
+        interaction += 1
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            TabView(selection: $index) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
-                    TrashFullImageView(asset: item.asset)
-                        .tag(i)
-                        .contentShape(Rectangle())
-                        // 用 simultaneousGesture：点一下收 / 开界面，但左右滑动翻页不能被吃掉
-                        .simultaneousGesture(
-                            TapGesture().onEnded {
-                                withAnimation(.easeInOut(duration: 0.22)) { chromeVisible.toggle() }
-                                interaction += 1
-                            }
-                        )
+            // 分页器：不再用 TabView(.page) —— 它底层是 UIPageViewController，
+            // 图片异步到货/控件显隐把它重排时，偶尔会停在一半（左右两页各露一半、怎么划都不回去）。
+            // 换成系统的分页 ScrollView：每页宽度写死成屏幕宽，落点由 paging 行为吸附，不会再卡中间。
+            GeometryReader { geo in
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 0) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                            TrashFullImageView(asset: item.asset)
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .contentShape(Rectangle())
+                                // 点一下收 / 开界面；横向拖动交给 ScrollView，不会被吃掉
+                                .simultaneousGesture(TapGesture().onEnded { toggleChrome() })
+                                .id(i)
+                        }
+                    }
+                    .scrollTargetLayout()
                 }
+                .scrollTargetBehavior(.paging)
+                .scrollIndicators(.hidden)
+                .scrollPosition(id: pageBinding)
+                .allowsHitTesting(ProcessInfo.processInfo.environment["TA_NO_HITS"] != "1")
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
             .ignoresSafeArea()
 
             chrome
@@ -658,12 +707,24 @@ struct TrashViewer: View {
         .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
         // 静置 3.5 秒自动收起：只剩照片，状态栏一起收
         .task(id: interaction) {
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["TA_KEEP_CHROME"] == "1" { return }
+            #endif
             guard chromeVisible else { return }
             try? await Task.sleep(nanoseconds: 3_500_000_000)
             guard !Task.isCancelled, chromeVisible else { return }
             withAnimation(.easeInOut(duration: 0.28)) { chromeVisible = false }
         }
-        .onChange(of: index) { _, _ in interaction += 1 }
+        .onAppear { interaction += 1 }
+        .onChange(of: index) { _, newValue in
+            interaction += 1
+            if items.indices.contains(newValue) { zoomID = items[newValue].id }
+        }
+        // 系统缩放转场：从点中的格子放大进来、退回时缩回格子（和主页照片一致）
+        .navigationTransition(.zoom(sourceID: zoomID, in: namespace))
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
         .alert("彻底删除这一张？", isPresented: $confirmDelete) {
             Button("彻底删除", role: .destructive) {
                 guard let item = current else { return }
@@ -684,12 +745,20 @@ struct TrashViewer: View {
     // MARK: - 覆盖层
 
     private var chrome: some View {
-        VStack(spacing: 0) {
-            topBar
-            Spacer(minLength: 0)
-            filmstrip
-            bottomBar
-                .padding(.bottom, 18)
+        ZStack {
+            // 顶栏固定贴顶、底栏固定贴底，中间整体留空（不参与命中，点画面就是收/开控件）
+            VStack(spacing: 0) {
+                topBar
+                Spacer(minLength: 0)
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+
+            VStack(spacing: 10) {
+                filmstrip
+                bottomBar
+            }
+            .padding(.bottom, 18)
+            .frame(maxHeight: .infinity, alignment: .bottom)
         }
         .animation(.easeInOut(duration: 0.22), value: chromeVisible)
     }
@@ -712,9 +781,8 @@ struct TrashViewer: View {
             .padding(.horizontal, 62)
 
             HStack(spacing: 12) {
-                roundButton(system: "chevron.left") { onClose() }
+                roundButton(system: "chevron.left") { dismiss() }
                 Spacer(minLength: 0)
-                roundButton(system: "trash", tint: .red) { confirmDelete = true }
             }
         }
         .padding(.horizontal, 16)
@@ -762,43 +830,66 @@ struct TrashViewer: View {
         HStack(spacing: 12) {
             roundButton(system: "trash.fill", tint: .red, size: 52) { confirmDelete = true }
             Spacer(minLength: 0)
-            Button {
-                guard let item = current, !busy else { return }
-                Task {
-                    busy = true
-                    let ok = await onRestore(item)
-                    busy = false
-                    if ok { remove(item) }
-                    show(ok ? "已还原到相册" : "还原失败")
-                }
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("还原")
-                        .font(.system(size: 15, weight: .semibold))
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 20)
-                .frame(height: 52)
-                .liquidGlass(Capsule(), tint: Color.black.opacity(0.28), interactive: true)
+            // 视觉（玻璃 + 文字）只画不接点击；命中层用 overlay 贴着胶囊本身，
+            // 不能用 ZStack + Color.clear —— 那个 Color 是弹性的，会把整块往左顶，
+            // 表现就是「还原」不在最右边。
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 15, weight: .semibold))
+                Text("还原")
+                    .font(.system(size: 15, weight: .semibold))
             }
-            .buttonStyle(.plain)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 20)
+            .frame(height: 52)
+            .glassButtonBackground()
+            .allowsHitTesting(false)
+            .overlay {
+                Capsule()
+                    .fill(Color.clear)
+                    .contentShape(Capsule())
+                    .onTapGesture { restoreCurrent() }
+            }
         }
         .padding(.horizontal, 20)
     }
 
+    /// 大图里还原当前这张
+    private func restoreCurrent() {
+        guard let item = current, !busy else { return }
+        Task {
+            busy = true
+            let ok = await onRestore(item)
+            busy = false
+            if ok { remove(item) }
+            show(ok ? "已还原到相册" : "还原失败")
+        }
+    }
+
     private func roundButton(system: String, tint: Color = .white, size: CGFloat = 44,
                              action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: system)
-                .font(.system(size: size >= 50 ? 20 : 17, weight: .medium))
-                .foregroundStyle(tint)
-                .frame(width: size, height: size)
+        // 图标 + 玻璃都只做视觉、不参与命中；最上面盖一层透明的 Color.clear 专门接点击。
+        // 这样即使系统玻璃层（UIView）把触摸吞了，点击也一定落在这层命中层上。
+        ZStack {
+            Group {
+                if #available(iOS 26.0, *) {
+                    Circle()
+                        .fill(.clear)
+                        .glassEffect(.regular.tint(Color.black.opacity(0.28)), in: Circle())
+                } else {
+                    Circle().fill(.ultraThinMaterial)
+                }
+                Image(systemName: system)
+                    .font(.system(size: size >= 50 ? 20 : 17, weight: .medium))
+                    .foregroundStyle(tint)
+            }
+            .allowsHitTesting(false)
+
+            Color.clear
                 .contentShape(Circle())
-                .liquidGlass(Circle(), tint: Color.black.opacity(0.3), interactive: true)
+                .onTapGesture { action() }
         }
-        .buttonStyle(.plain)
+        .frame(width: size, height: size)
     }
 
     private func remove(_ item: TrashedPhoto) {
@@ -807,7 +898,7 @@ struct TrashViewer: View {
             items.remove(at: at)
             index = min(index, max(0, items.count - 1))
         }
-        if items.isEmpty { onClose() }
+        if items.isEmpty { dismiss() }
     }
 
     private func show(_ text: String) {
@@ -873,6 +964,24 @@ struct TrashThumbView: View {
         .clipped()
         .task(id: asset.localIdentifier) {
             image = await PhotoImageLoader.load(asset, target: CGSize(width: 240, height: 240))
+        }
+    }
+}
+
+// MARK: - 胶囊玻璃背景
+extension View {
+    /// 胶囊玻璃底色：画在内容后面，不参与命中判定，避免玻璃层吃掉按钮的点击。
+    @ViewBuilder
+    func glassButtonBackground() -> some View {
+        if #available(iOS 26.0, *) {
+            self.background {
+                Capsule()
+                    .fill(.clear)
+                    .glassEffect(.regular.tint(Color.black.opacity(0.28)), in: Capsule())
+                    .allowsHitTesting(false)
+            }
+        } else {
+            self.background { Capsule().fill(.ultraThinMaterial) }
         }
     }
 }

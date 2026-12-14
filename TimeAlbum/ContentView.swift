@@ -204,6 +204,11 @@ struct ContentView: View {
         }
         .animation(.spring(response: 0.3), value: selectMode)
         .onAppear {
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["TA_FORCE_WELCOME"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { showWelcome = true }
+            }
+            #endif
             favoriteIDs = FavoritesStore.load()
             gridColumns = settingColumns
             if !splashEnabled { showSplash = false }
@@ -448,6 +453,10 @@ struct ContentView: View {
                 await photoManager.loadPhotos()
             }
             #if DEBUG
+            // 调试：直接切到指定 tab（截图验证用）
+            if let t = ProcessInfo.processInfo.environment["TA_TAB"], let v = Int(t), (0...3).contains(v) {
+                selectedTab = v
+            }
             if ProcessInfo.processInfo.environment["TA_OPEN_SEARCH"] == "1" {
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
                 openSearch()
