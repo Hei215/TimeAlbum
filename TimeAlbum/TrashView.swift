@@ -533,13 +533,9 @@ struct TrashView: View {
         let items = photoManager.trashedPhotos.filter { selectedIDs.contains($0.id) }
         guard !items.isEmpty else { return }
         Task {
-            var failed = 0
-            for item in items {
-                let ok = await photoManager.restoreFromTrash(item)
-                if !ok { failed += 1 }
-            }
+            let ok = await photoManager.restoreFromTrash(items)
             exitSelectMode()
-            if failed > 0 { errorMessage = "\(failed) 张还原失败" }
+            if !ok { errorMessage = "还原失败" }
         }
     }
 
@@ -547,13 +543,10 @@ struct TrashView: View {
         let items = photoManager.trashedPhotos.filter { selectedIDs.contains($0.id) }
         guard !items.isEmpty else { return }
         Task {
-            var failed = 0
-            for item in items {
-                let ok = await photoManager.deletePermanently(item)
-                if !ok { failed += 1 }
-            }
+            // 一次请求删完，系统的确认框只弹一次
+            let ok = await photoManager.deletePermanently(items)
             exitSelectMode()
-            if failed > 0 { errorMessage = "\(failed) 张删除失败" }
+            if !ok { errorMessage = "删除失败" }
         }
     }
 

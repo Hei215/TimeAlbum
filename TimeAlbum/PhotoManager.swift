@@ -406,6 +406,33 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return ok
     }
 
+    /// 批量彻底删除：合成一次 performChanges，系统确认框只会弹一次
+    func deletePermanently(_ items: [TrashedPhoto]) async -> Bool {
+        guard !items.isEmpty else { return true }
+        let assets = items.map(\.asset) as NSArray
+        let ok = await performChanges { PHAssetChangeRequest.deleteAssets(assets) }
+        if ok {
+            var rec = trashRecord()
+            for item in items { rec.removeValue(forKey: item.id) }
+            saveTrash(rec)
+            await loadTrash()
+            await loadPhotos()
+        }
+        return ok
+    }
+
+    /// 批量还原：一次写标记、一次刷新
+    @discardableResult
+    func restoreFromTrash(_ items: [TrashedPhoto]) async -> Bool {
+        guard !items.isEmpty else { return true }
+        var rec = trashRecord()
+        for item in items { rec.removeValue(forKey: item.id) }
+        saveTrash(rec)
+        await loadPhotos()
+        await loadTrash()
+        return true
+    }
+
     func emptyTrash() async -> Bool {
         let assets = trashedPhotos.map { $0.asset } as NSArray
         let ok = await performChanges { PHAssetChangeRequest.deleteAssets(assets) }
