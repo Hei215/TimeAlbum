@@ -89,8 +89,11 @@ struct WelcomeView: View {
     /// 背景：主题色纵向柔渐变打底 + 缓慢漂移的光晕；颜色随当前页平滑过渡，不做硬分层
     private var backdrop: some View {
         ZStack {
+            // 整层不透明打底：欢迎页是盖住主界面的引导层，
+            // 背景不能透出下面的设置/相册页，否则两层内容叠在一起。
+            Color(.systemBackground).ignoresSafeArea()
             LinearGradient(
-                colors: [accent.opacity(0.12), Color(.systemBackground).opacity(0.4), Color(.systemBackground)],
+                colors: [accent.opacity(0.14), accent.opacity(0.05), Color.clear],
                 startPoint: .top, endPoint: .bottom
             )
             AuroraGlow(accent: accent)
