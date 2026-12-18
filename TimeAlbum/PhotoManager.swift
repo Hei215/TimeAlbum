@@ -557,8 +557,10 @@ enum TAKeys {
     static let theme = "ta.theme"                 // 0 跟随系统 1 浅色 2 深色
     static let splashSource = "ta.splashSource"   // 0 第一张照片 1 自定义图片
     static let splashAssetID = "ta.splashAssetID" // 自定义启动页图片的 localIdentifier
-    static let blurRadius = "ta.blurRadius"       // 模糊半径（点）
+    static let blurRadius = "ta.blurRadius"       // 启动页模糊半径（点）
     static let blurStyle = "ta.blurStyle"         // 0 纯模糊 1 磨砂白 2 磨砂暗
+    static let mainBlurRadius = "ta.mainBlurRadius" // 主界面模糊半径（点），与启动页独立
+    static let mainBlurStyle = "ta.mainBlurStyle"   // 主界面磨砂风格，与启动页独立
     static let splashEnabled = "ta.splashEnabled" // 启动遮罩开关
     static let mainBlur = "ta.mainBlur"           // 主界面模糊背景开关
     static let mainSource = "ta.mainSource"       // 主界面背景来源 0 最近一张 1 自定义

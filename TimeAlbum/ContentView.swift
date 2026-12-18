@@ -115,6 +115,8 @@ struct ContentView: View {
 
     // 启动遮罩
     @State private var showSplash = true
+    // 退场中：先整层淡出，动画走完再把节点移除，避免图标卡片残留
+    @State private var splashExiting = false
 
     // 时间索引条拖动状态
 
@@ -226,7 +228,7 @@ struct ContentView: View {
         // 启动遮罩：照片读完就淡出，最少停留 0.9 秒、最多 2 秒
         .overlay {
             if showSplash && splashEnabled {
-                SplashView(asset: splashBackdropAsset)
+                SplashView(asset: splashBackdropAsset, exiting: splashExiting)
                     .transition(.opacity)
                     .zIndex(20)
             }
@@ -244,7 +246,7 @@ struct ContentView: View {
             .allowsHitTesting(showCoach)
         }
         .task {
-            try? await Task.sleep(nanoseconds: 900_000_000)
+            try? await Task.sleep(nanoseconds: 600_000_000)
             var ticks = 0
             while showSplash && ticks < 11 {
                 if !photoManager.groups.isEmpty { break }
@@ -369,7 +371,11 @@ struct ContentView: View {
 
     private func hideSplash() {
         guard showSplash else { return }
-        withAnimation(.easeOut(duration: 0.52)) { showSplash = false }
+        // 先让整层（含图标卡片）淡出，动画结束再移除节点，防止残留
+        withAnimation(.easeOut(duration: 0.35)) { splashExiting = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            showSplash = false
+        }
     }
 
     /// 大图页的数据源：优先用缓存的扁平列表；后台刷新时缓存可能刚好为空，
@@ -1719,6 +1725,8 @@ struct CoachMarkOverlay: View {
     @Binding var index: Int
     var onFinish: () -> Void
 
+    private let accent = Color(red: 0.0, green: 0.48, blue: 1.0)
+
     private var step: CoachStep { steps[min(max(index, 0), steps.count - 1)] }
 
     var body: some View {
@@ -1730,6 +1738,7 @@ struct CoachMarkOverlay: View {
                 width: step.size.width,
                 height: step.size.height
             )
+            let below = step.anchor.y < geo.size.height * 0.55
             ZStack(alignment: .topLeading) {
                 // 整屏压暗，只在洞口留亮
                 Path { path in
@@ -1752,6 +1761,14 @@ struct CoachMarkOverlay: View {
                 bubble(maxWidth: min(geo.size.width - 48, 360))
                     .frame(width: min(geo.size.width - 48, 360))
                     .position(bubbleCenter(in: screen))
+                    .overlay(alignment: below ? .top : .bottom) {
+                        // 指向目标的小箭头：卡片在洞口下方时箭头朝上，反之朝下
+                        Triangle()
+                            .fill(.ultraThinMaterial)
+                            .frame(width: 18, height: 12)
+                            .rotation3DEffect(.degrees(below ? 0 : 180), axis: (x: 1, y: 0, z: 0))
+                            .offset(x: step.anchor.x - geo.size.width / 2, y: below ? -7 : 7)
+                    }
             }
             .ignoresSafeArea()
             .transition(.opacity)
@@ -1759,8 +1776,11 @@ struct CoachMarkOverlay: View {
     }
 
     private func bubble(maxWidth: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(accent)
+                    .frame(width: 10, height: 10)
                 Text(step.title)
                     .font(.system(size: 16, weight: .semibold))
                 Spacer(minLength: 8)
@@ -1770,6 +1790,7 @@ struct CoachMarkOverlay: View {
             }
             Text(step.message)
                 .font(.system(size: 14))
+                .lineSpacing(2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -1779,31 +1800,42 @@ struct CoachMarkOverlay: View {
                     .foregroundStyle(.secondary)
                     .buttonStyle(.plain)
                 Spacer()
-                Button(index >= steps.count - 1 ? "知道了" : "下一步") { advance() }
+                Button { advance() } label: {
+                    HStack(spacing: 6) {
+                        Text(index >= steps.count - 1 ? "知道了" : "下一步")
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .bold))
+                    }
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .frame(height: 34)
-                    .background(Capsule().fill(Color.accentColor))
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 18)
+                    .frame(height: 38)
+                    .background(
+                        Capsule()
+                            .fill(LinearGradient(colors: [accent, accent.opacity(0.78)],
+                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+                    )
+                    .shadow(color: accent.opacity(0.35), radius: 10, y: 4)
+                }
+                .buttonStyle(.plain)
             }
             .padding(.top, 4)
         }
-        .padding(16)
+        .padding(18)
         .background {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemBackground))
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(.ultraThinMaterial)
         }
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(accent.opacity(0.16), lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.18), radius: 18, y: 8)
+        .shadow(color: .black.opacity(0.24), radius: 24, y: 12)
     }
 
     /// 卡片放在洞口上方或下方，避免挡住要指的东西
     private func bubbleCenter(in geo: CGSize) -> CGPoint {
-        let bubbleHeight: CGFloat = 190
+        let bubbleHeight: CGFloat = 205
         let halfHole = step.size.height / 2
         let below = step.anchor.y < geo.height * 0.55
         let y = below
@@ -1818,5 +1850,17 @@ struct CoachMarkOverlay: View {
         } else {
             withAnimation(.easeInOut(duration: 0.2)) { index += 1 }
         }
+    }
+}
+
+/// 提示气泡用的小箭头三角形
+private struct Triangle: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.midX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.closeSubpath()
+        return path
     }
 }

@@ -18,40 +18,45 @@ struct WelcomeView: View {
     /// 翻页防抖：0.25 秒内重复点击只算一次，避免连点一下跨三屏
     @State private var advancing = false
 
-    /// 唯一强调色（系统蓝）
-    private let accent = Color(red: 0.0, green: 0.478, blue: 1.0)
-
     private struct Item {
         let symbol: String
         let title: String
         let subtitle: String
         let bullets: [String]
+        let color: Color
     }
 
     private let items: [Item] = [
         Item(symbol: "sparkles",
              title: "告别繁杂\n回归简约",
              subtitle: "告别原生相册错综复杂的排列方式，用时间排序，简洁高效。",
-             bullets: ["一条时间线，按天自动分组", "缩略图整齐对齐，滚动不跳", "打开即用，没有多余步骤"]),
+             bullets: ["一条时间线，按天自动分组", "缩略图整齐对齐，滚动不跳", "打开即用，没有多余步骤"],
+             color: Color(red: 0.00, green: 0.48, blue: 1.00)),
         Item(symbol: "square.grid.3x3.fill",
              title: "干净利落的\n网格浏览",
              subtitle: "正方形缩略图、精确对齐，滚动时不会跳、不会错位。",
-             bullets: ["点开即大图，原生缩放转场", "长按进多选，滑动成片框选", "批量分享、删除、加入相簿"]),
+             bullets: ["点开即大图，原生缩放转场", "长按进多选，滑动成片框选", "批量分享、删除、加入相簿"],
+             color: Color(red: 0.16, green: 0.75, blue: 0.62)),
         Item(symbol: "heart.text.square.fill",
              title: "相簿与收藏\n和系统打通",
              subtitle: "这里收藏的照片，系统「照片」里也是收藏；反之一样。",
-             bullets: ["固定一个「收藏」相簿", "自建相簿、智能相簿都在", "可改封面、可置顶"]),
+             bullets: ["固定一个「收藏」相簿", "自建相簿、智能相簿都在", "可改封面、可置顶"],
+             color: Color(red: 1.00, green: 0.24, blue: 0.42)),
         Item(symbol: "circle.hexagongrid.fill",
              title: "高级好看\n看得见的质感",
              subtitle: "界面用苹果原生的液态玻璃材质，通透、有厚度，还可以自定义模糊。",
-             bullets: ["原生 Liquid Glass 折射质感", "背景模糊强度自己调", "深浅色自动适配"]),
+             bullets: ["原生 Liquid Glass 折射质感", "背景模糊强度自己调", "深浅色自动适配"],
+             color: Color(red: 0.38, green: 0.35, blue: 0.94)),
         Item(symbol: "lock.fill",
              title: "照片只留在\n你自己的手机里",
              subtitle: "不联网、不上传、不做任何云端分析，权限只用来读取本地相册。",
-             bullets: ["全部处理在本机完成", "不需要注册账号", "随时可在系统设置里收回权限"])
+             bullets: ["全部处理在本机完成", "不需要注册账号", "随时可在系统设置里收回权限"],
+             color: Color(red: 0.20, green: 0.72, blue: 0.38))
     ]
 
     private var isLast: Bool { page >= items.count - 1 }
+    /// 当前页主题色：按钮、图标、光晕都跟随这一页切换
+    private var accent: Color { items[page].color }
 
     var body: some View {
         ZStack {
@@ -80,11 +85,12 @@ struct WelcomeView: View {
 
     // MARK: - 组件
 
-    /// 背景：系统底色 + 一层缓慢呼吸的光晕（脉冲，不炫技、不彩色）
+    /// 背景：系统底色 + 一层缓慢呼吸的光晕；光晕跟随当前页主题色平滑过渡
     private var backdrop: some View {
         Color(.systemBackground)
             .overlay { AuroraGlow(accent: accent) }
             .ignoresSafeArea()
+            .animation(.easeInOut(duration: 0.6), value: page)
     }
 
     private var topBar: some View {
@@ -210,7 +216,7 @@ struct WelcomeView: View {
             HStack(spacing: 8) {
                 ForEach(items.indices, id: \.self) { index in
                     Capsule()
-                        .fill(index == page ? Color.primary.opacity(0.7) : Color.primary.opacity(0.16))
+                        .fill(index == page ? accent : Color.primary.opacity(0.16))
                         .frame(width: index == page ? 20 : 7, height: 7)
                         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: page)
                 }
@@ -501,10 +507,10 @@ private struct AuroraGlow: View {
                     blob(accent.opacity(0.34), size: w * 1.02)
                         .offset(x: sin(t / 7.0) * w * 0.20 - w * 0.06,
                                 y: cos(t / 9.0) * h * 0.10 - h * 0.20)
-                    blob(Color(red: 0.24, green: 0.68, blue: 0.80).opacity(0.24), size: w * 0.88)
+                    blob(accent.opacity(0.20), size: w * 0.88)
                         .offset(x: cos(t / 8.5) * w * 0.24 + w * 0.12,
                                 y: sin(t / 11.0) * h * 0.12 + h * 0.03)
-                    blob(Color(red: 0.52, green: 0.48, blue: 0.95).opacity(0.18), size: w * 0.76)
+                    blob(accent.opacity(0.14), size: w * 0.76)
                         .offset(x: sin(t / 10.0 + 1.2) * w * 0.20,
                                 y: cos(t / 12.5) * h * 0.14 + h * 0.24)
                 }

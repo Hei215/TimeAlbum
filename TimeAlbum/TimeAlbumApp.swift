@@ -32,6 +32,8 @@ struct TimeAlbumApp: App {
 struct SplashView: View {
     /// 背景图（最近一张照片，或用户自定义的那张）
     let asset: PHAsset?
+    /// 宿主请求退场：整层（含图标）一起淡出，避免背景先走、图标卡片残留
+    var exiting: Bool = false
 
     @AppStorage(TAKeys.blurRadius) private var blurRadiusSetting: Double = 40
     @AppStorage(TAKeys.blurStyle) private var blurStyle: Int = 1
@@ -56,7 +58,8 @@ struct SplashView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack {
-                // 兜底底色：没有照片时也压成深色，白字白图标始终看得见
+                // 兜底底色：没有照片时也压成深色，白字白图标始终看得见；
+                // 中心叠一团柔和的品牌色光，避免露出一块死灰
                 LinearGradient(
                     colors: [Color(white: 0.11), Color(white: 0.03)],
                     startPoint: .top, endPoint: .bottom
@@ -72,11 +75,14 @@ struct SplashView: View {
                         .scaleEffect((enter ? 1.0 : 1.12) + (blurRadius / 100))
                         .blur(radius: blurRadius, opaque: true)
                 } else {
-                    // 还没有底图（照片库还没读完 / 没有权限）时，别退回系统白底 ——
-                    // 那就是「一进 App 先白一下」的来源。这里沿用上面那层深色兜底。
-                    LinearGradient(
-                        colors: [Color(white: 0.13), Color(white: 0.04)],
-                        startPoint: .top, endPoint: .bottom
+                    RadialGradient(
+                        colors: [
+                            Color(red: 0.20, green: 0.30, blue: 0.55).opacity(0.55),
+                            .clear
+                        ],
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: geo.size.width * 0.7
                     )
                 }
 
@@ -102,18 +108,9 @@ struct SplashView: View {
                 )
 
                 VStack(spacing: 18) {
-                    Image("AppIconMark")
-                        .resizable()
-                        .scaledToFit()
+                    FlowerMark(animate: enter, breathe: breathe)
                         .frame(width: 104, height: 104)
-                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                                .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
-                        }
                         .shadow(color: .black.opacity(0.28), radius: 22, y: 10)
-                        .scaleEffect(iconAnim ? (enter ? 1.0 : 0.84) * (breathe ? 1.035 : 1.0) : 1.0)
-                        .opacity(enter ? 1 : 0)
 
                     Text("相册")
                         .font(.system(size: 15, weight: .semibold))
@@ -122,12 +119,14 @@ struct SplashView: View {
                         .opacity(enter ? 1 : 0)
                         .offset(y: enter ? 0 : 8)
                 }
+                // 退场：图标、文字和背景同一层一起淡出，不再单独留下卡片
+                .opacity(exiting ? 0 : 1)
+                .scaleEffect(exiting ? 0.94 : 1)
             }
             .ignoresSafeArea()
         }
         .onAppear {
             withAnimation(.spring(response: 0.72, dampingFraction: 0.78)) { enter = true }
-            withAnimation(.easeOut(duration: 1.4)) { }
             if iconAnim {
                 withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
                     breathe = true
@@ -148,6 +147,80 @@ struct SplashView: View {
     }
 }
 
+/// 启动页花形图标：10 片花瓣各自独立成层，入场时从四散位置错开飞入、合成完整花朵。
+private struct FlowerMark: View {
+    let animate: Bool
+    let breathe: Bool
+
+    /// 花瓣颜色（顺时针，从正上方开始），和 App 图标保持一致的彩虹轮
+    private let petals: [Color] = [
+        Color(red: 1.00, green: 0.59, blue: 0.00), // 橙
+        Color(red: 1.00, green: 0.80, blue: 0.00), // 黄
+        Color(red: 0.66, green: 0.85, blue: 0.24), // 黄绿
+        Color(red: 0.20, green: 0.78, blue: 0.35), // 绿
+        Color(red: 0.19, green: 0.84, blue: 0.78), // 青
+        Color(red: 0.04, green: 0.52, blue: 1.00), // 蓝
+        Color(red: 0.48, green: 0.35, blue: 0.98), // 紫
+        Color(red: 0.69, green: 0.32, blue: 0.87), // 品紫
+        Color(red: 1.00, green: 0.22, blue: 0.37), // 粉
+        Color(red: 1.00, green: 0.27, blue: 0.23)  // 红
+    ]
+
+    var body: some View {
+        ZStack {
+            // 白色圆角底卡（替代素材图自带的白底）
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(Color.white)
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
+
+            ZStack {
+                ForEach(petals.indices, id: \.self) { i in
+                    Petal(color: petals[i],
+                          angle: Double(i) * 360.0 / Double(petals.count),
+                          index: i,
+                          animate: animate,
+                          breathe: breathe)
+                }
+                // 花心留白
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 18, height: 18)
+            }
+            .frame(width: 84, height: 84)
+        }
+    }
+}
+
+private struct Petal: View {
+    let color: Color
+    let angle: Double
+    let index: Int
+    let animate: Bool
+    let breathe: Bool
+
+    var body: some View {
+        Ellipse()
+            .fill(color.opacity(0.92))
+            .frame(width: 23, height: 62)
+            .offset(y: -31)
+            .rotationEffect(.degrees(angle))
+            // 入场：花瓣从中心外散、缩小并多转一个角度，随后弹簧回位；
+            // 每片错一点点延迟，形成花瓣依次合拢的层次
+            .scaleEffect(animate ? 1 : 0.15)
+            .opacity(animate ? 1 : 0)
+            .rotationEffect(.degrees(animate ? 0 : 28))
+            .offset(x: animate ? 0 : 26, y: animate ? 0 : -20)
+            .animation(
+                .spring(response: 0.62, dampingFraction: 0.62)
+                    .delay(0.06 + Double(index) * 0.045),
+                value: animate
+            )
+            // 整体呼吸（花瓣跟着同一份呼吸状态缩放）
+            .scaleEffect(breathe ? 1.035 : 1.0, anchor: .center)
+    }
+}
+
 // MARK: - 设置页
 
 struct SettingsView: View {
@@ -162,6 +235,8 @@ struct SettingsView: View {
     @AppStorage(TAKeys.mainBlur) private var mainBlur: Bool = true
     @AppStorage(TAKeys.mainSource) private var mainSource: Int = 0
     @AppStorage(TAKeys.mainAssetID) private var mainAssetID: String = ""
+    @AppStorage(TAKeys.mainBlurRadius) private var mainRadiusSetting: Double = 40
+    @AppStorage(TAKeys.mainBlurStyle) private var mainBlurStyle: Int = 1
     @AppStorage(TAKeys.iconAnim) private var iconAnim: Bool = true
     @AppStorage(TAKeys.columns) private var columns: Int = 5
     @AppStorage(TAKeys.showDuration) private var showDuration: Bool = true
@@ -222,6 +297,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("欢迎页看整体介绍；操作提示会用四步圈出日期、照片、相簿和设置。随时可看，不会重置任何设置。")
                 }
+                .listRowBackground(Color(.secondarySystemGroupedBackground))
 
                 // MARK: 外观
                 Section {
@@ -229,6 +305,7 @@ struct SettingsView: View {
                 } header: {
                     Text("外观")
                 }
+                .listRowBackground(Color(.secondarySystemGroupedBackground))
 
                 // MARK: 背景模糊
                 Section {
@@ -266,25 +343,26 @@ struct SettingsView: View {
 
                         HStack {
                             Text("模糊半径")
-                            Slider(value: $blurRadiusSetting, in: 0...100, step: 2) {
+                            Slider(value: $mainRadiusSetting, in: 0...100, step: 2) {
                                 Text("模糊半径")
                             } minimumValueLabel: {
                                 Image(systemName: "drop")
                             } maximumValueLabel: {
                                 Image(systemName: "drop.fill")
                             }
-                            Text("\(Int(blurRadiusSetting))")
+                            Text("\(Int(mainRadiusSetting))")
                                 .monospacedDigit()
                                 .foregroundStyle(.secondary)
                                 .frame(width: 34, alignment: .trailing)
                         }
-                        TASegmented(value: $blurStyle, items: [(0, "纯模糊"), (1, "磨砂白"), (2, "磨砂暗")])
+                        TASegmented(value: $mainBlurStyle, items: [(0, "纯模糊"), (1, "磨砂白"), (2, "磨砂暗")])
                     }
                 } header: {
                     Text("背景")
                 } footer: {
                     Text("开启后主界面用最近一张照片做淡白色磨砂底，往下滑照片会透出来一点；关闭则回到纯色背景。")
                 }
+                .listRowBackground(Color(.secondarySystemGroupedBackground))
 
                 // MARK: 启动页
                 Section {
@@ -339,6 +417,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("启动时用你选的照片做模糊底，中间图标轻微呼吸；照片读完自动淡出。模糊半径越大越糊，磨砂白更通透。")
                 }
+                .listRowBackground(Color(.secondarySystemGroupedBackground))
 
                 // MARK: 网格
                 Section {
@@ -351,6 +430,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("列数也可以直接在相册页双指捏合调整。")
                 }
+                .listRowBackground(Color(.secondarySystemGroupedBackground))
 
                 // MARK: 存储与关于
                 Section {
@@ -373,6 +453,7 @@ struct SettingsView: View {
                 } header: {
                     Text("存储")
                 }
+                .listRowBackground(Color(.secondarySystemGroupedBackground))
 
                 Section {
                     // 大图标 + 名字 + 版本：和「加入相簿」那种大行一致，一屏看得清楚
@@ -460,6 +541,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("时光相册由个人独立开发并免费提供，禁止任何形式的非法倒卖、二次售卖或商业牟利。")
                 }
+                .listRowBackground(Color(.secondarySystemGroupedBackground))
         }
         // Form 自带一层不透明底，不去掉的话背景层永远被盖住
         .scrollContentBackground(.hidden)
@@ -558,8 +640,8 @@ struct MainBlurBackground: View {
     let asset: PHAsset?
 
     @AppStorage(TAKeys.mainBlur) private var enabled: Bool = true
-    @AppStorage(TAKeys.blurRadius) private var radiusSetting: Double = 40
-    @AppStorage(TAKeys.blurStyle) private var style: Int = 1
+    @AppStorage(TAKeys.mainBlurRadius) private var radiusSetting: Double = 40
+    @AppStorage(TAKeys.mainBlurStyle) private var style: Int = 1
 
     @AppStorage(TAKeys.mainSource) private var source = 0
     @State private var image: UIImage?
