@@ -106,17 +106,9 @@ struct ContentView: View {
     // 设置项
     @AppStorage(TAKeys.columns) private var settingColumns = 5
     @AppStorage(TAKeys.showDuration) private var showDuration = true
-    @AppStorage(TAKeys.splashSource) private var splashSource = 0
-    @AppStorage(TAKeys.splashAssetID) private var splashAssetID = ""
-    @AppStorage(TAKeys.splashEnabled) private var splashEnabled = true
     @AppStorage(TAKeys.mainBlur) private var mainBlur = true
     @AppStorage(TAKeys.mainSource) private var mainSource = 0
     @AppStorage(TAKeys.mainAssetID) private var mainAssetID = ""
-
-    // 启动遮罩
-    @State private var showSplash = true
-    // 退场中：先整层淡出，动画走完再把节点移除，避免图标卡片残留
-    @State private var splashExiting = false
 
     // 时间索引条拖动状态
 
@@ -200,10 +192,6 @@ struct ContentView: View {
                 .zIndex(40)
             }
         }
-        .onChange(of: showSplash) { _, value in
-            guard !value, !welcomeSeen else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { showWelcome = true }
-        }
         .onReceive(NotificationCenter.default.publisher(for: .taShowWelcome)) { _ in
             showWelcome = true
         }
@@ -227,27 +215,18 @@ struct ContentView: View {
             #endif
             favoriteIDs = FavoritesStore.load()
             gridColumns = settingColumns
-            if !splashEnabled { showSplash = false }
             // 老版本存在本地的收藏，一次性写进系统相册（未授权阶段不碰 PhotoKit）
             if photoManager.authorizationStatus != .notDetermined {
                 photoManager.migrateLocalFavoritesToSystemIfNeeded()
             }
-            // 启动遮罩关掉的情况，onChange 不会触发，这里补一次
-            if !showSplash && !welcomeSeen {
+            // 首次启动：直接淡入四屏引导（系统启动屏之后不再叠加遮罩）
+            if !welcomeSeen {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showWelcome = true }
             }
             scheduleCoach(after: 1.4)
         }
         .onChange(of: settingColumns) { _, newValue in
             withAnimation(.snappy(duration: 0.22)) { gridColumns = newValue }
-        }
-        // 启动遮罩：照片读完就淡出，最少停留 1.5 秒、最多 3.5 秒，图标入场动画要看得清
-        .overlay {
-            if showSplash && splashEnabled {
-                SplashView(asset: splashBackdropAsset, exiting: splashExiting)
-                    .transition(.opacity)
-                    .zIndex(20)
-            }
         }
         .overlay {
             GeometryReader { geo in
@@ -260,17 +239,6 @@ struct ContentView: View {
                 }
             }
             .allowsHitTesting(showCoach)
-        }
-        .task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            var ticks = 0
-            while showSplash && ticks < 20 {
-                if !photoManager.groups.isEmpty { break }
-                try? await Task.sleep(nanoseconds: 120_000_000)
-                ticks += 1
-            }
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            hideSplash()
         }
         .onReceive(NotificationCenter.default.publisher(for: .favoritesChanged)) { _ in
             favoriteIDs = FavoritesStore.load()
@@ -376,30 +344,6 @@ struct ContentView: View {
             }
         }
         return result
-    }
-
-    /// 启动遮罩的底图：设置里选了「自定义图片」就用那张，否则用最近一张照片
-    private var splashBackdropAsset: PHAsset? {
-        // 未授权阶段不要碰 PhotoKit，避免在欢迎页之前被系统抢弹权限框
-        guard photoManager.authorizationStatus != .notDetermined else { return nil }
-        if splashSource == 1, !splashAssetID.isEmpty,
-           let custom = PHAsset.fetchAssets(withLocalIdentifiers: [splashAssetID], options: nil).firstObject {
-            return custom
-        }
-        return photoManager.allAssets.first
-    }
-
-    private func hideSplash() {
-        guard showSplash else { return }
-        // 先让整层（含图标卡片）一起淡出，动画结束再移除节点，防止残留。
-        // 欢迎页在遮罩刚退场时就开始淡入，和遮罩做交叉淡入，避免中间露出一帧空白占位。
-        withAnimation(.easeOut(duration: 0.35)) { splashExiting = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-            if !welcomeSeen { showWelcome = true }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            showSplash = false
-        }
     }
 
     /// 大图页的数据源：优先用缓存的扁平列表；后台刷新时缓存可能刚好为空，

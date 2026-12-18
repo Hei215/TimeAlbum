@@ -23,180 +23,22 @@ struct TimeAlbumApp: App {
     }
 }
 
-// MARK: - 启动遮罩
-//
-// 进 App 时照片库还在读，原来就是一片空白。
-// 这里盖一层：最近一张照片做高斯模糊底 + 上浅下深的渐变做提亮，
-// 中间是放大的 App 图标（轻微呼吸），照片读完再淡出、同时轻微放大离场。
-
-struct SplashView: View {
-    /// 背景图（最近一张照片，或用户自定义的那张）
-    let asset: PHAsset?
-    /// 宿主请求退场：整层（含图标）一起淡出，避免背景先走、图标卡片残留
-    var exiting: Bool = false
-
-    @AppStorage(TAKeys.blurRadius) private var blurRadiusSetting: Double = 40
-    @AppStorage(TAKeys.blurStyle) private var blurStyle: Int = 1
-    @AppStorage(TAKeys.iconAnim) private var iconAnim: Bool = true
-    @AppStorage(TAKeys.splashSource) private var splashSource: Int = 0
-
-    @State private var backdrop: UIImage?
-    @State private var enter = false
-    @State private var breathe = false
-    // 图标关键帧入场：初始缩小透明带一点倾斜 → 回弹放大 → 落位归正
-    @State private var iconScale: CGFloat = 0.48
-    @State private var iconOpacity: CGFloat = 0
-    @State private var iconRotation: Double = -14
-
-    private var blurRadius: CGFloat { CGFloat(blurRadiusSetting) }
-
-    /// 0 纯模糊 / 1 磨砂白 / 2 磨砂暗
-    private var veil: Color {
-        switch blurStyle {
-        case 1: return Color.white.opacity(0.18)
-        case 2: return Color.black.opacity(0.34)
-        default: return .clear
-        }
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                // 兜底底色：没有照片时也压成深色，白字白图标始终看得见；
-                // 中心叠一团柔和的品牌色光，避免露出一块死灰
-                LinearGradient(
-                    colors: [Color(white: 0.11), Color(white: 0.03)],
-                    startPoint: .top, endPoint: .bottom
-                )
-
-                if let backdrop {
-                    Image(uiImage: backdrop)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                        // 模糊会把边缘吃掉，底图多放大一点不留白边
-                        .scaleEffect((enter ? 1.0 : 1.12) + (blurRadius / 100))
-                        .blur(radius: blurRadius, opaque: true)
-                } else {
-                    RadialGradient(
-                        colors: [
-                            Color(red: 0.20, green: 0.30, blue: 0.55).opacity(0.55),
-                            .clear
-                        ],
-                        center: .center,
-                        startRadius: 0,
-                        endRadius: geo.size.width * 0.7
-                    )
-                }
-
-                // 磨砂样式：整层再压一层半透明白/黑
-                veil
-
-                // 上浅下深：上方压一层浅色提亮，下方压深让图标和字更立得住
-                LinearGradient(
-                    stops: [
-                        .init(color: .white.opacity(0.06), location: 0),
-                        .init(color: .clear, location: 0.42),
-                        .init(color: .black.opacity(0.42), location: 1)
-                    ],
-                    startPoint: .top, endPoint: .bottom
-                )
-
-                // 中心径向提亮，把视线收到图标上
-                RadialGradient(
-                    colors: [.white.opacity(0.10), .clear],
-                    center: .center,
-                    startRadius: 0,
-                    endRadius: geo.size.width * 0.75
-                )
-
-                VStack(spacing: 18) {
-                    Image("AppIconMark")
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: 108, height: 108)
-                        .opacity(iconOpacity)
-                        .scaleEffect(iconScale * (breathe ? 1.10 : 1.0))
-                        .rotationEffect(.degrees(iconRotation))
-                        .shadow(color: .black.opacity(0.30), radius: 24, y: 10)
-
-                    Text("相册")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
-                        .opacity(enter ? 1 : 0)
-                        .offset(y: enter ? 0 : 10)
-                }
-                // 退场：图标、文字和背景同一层一起淡出，不再单独留下卡片
-                .opacity(exiting ? 0 : 1)
-                .scaleEffect(exiting ? 0.94 : 1)
-            }
-            .ignoresSafeArea()
-        }
-        .onAppear {
-            // 关键帧入场：缩小透明 → 回弹放大 → 落位归正，素材图本身不变形
-            if iconAnim {
-                withAnimation(.spring(response: 0.27, dampingFraction: 0.70)) {
-                    iconOpacity = 1
-                    iconScale = 1.18
-                    iconRotation = 0
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
-                        iconScale = 1.0
-                    }
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
-                    withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
-                        breathe = true
-                    }
-                }
-            } else {
-                iconOpacity = 1
-                iconScale = 1.0
-                iconRotation = 0
-            }
-            withAnimation(.spring(response: 1.05, dampingFraction: 0.82)) { enter = true }
-        }
-        .task(id: asset?.localIdentifier) {
-            if splashSource == 1, let fileImage = TAFiles.image(TAFiles.splashCustomName) {
-                backdrop = fileImage
-                return
-            }
-            guard let asset else { return }
-            await ThumbnailGate.shared.acquire()
-            let img = await PhotoImageLoader.load(asset, target: CGSize(width: 900, height: 900))
-            await ThumbnailGate.shared.release()
-            if let img { backdrop = img }
-        }
-    }
-}
-
 // MARK: - 设置页
 
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage(TAKeys.theme) private var theme: Int = 0
-    @AppStorage(TAKeys.splashSource) private var splashSource: Int = 0
-    @AppStorage(TAKeys.splashAssetID) private var splashAssetID: String = ""
-    @AppStorage(TAKeys.blurRadius) private var blurRadiusSetting: Double = 40
-    @AppStorage(TAKeys.blurStyle) private var blurStyle: Int = 1
-    @AppStorage(TAKeys.splashEnabled) private var splashEnabled: Bool = true
     @AppStorage(TAKeys.mainBlur) private var mainBlur: Bool = true
     @AppStorage(TAKeys.mainSource) private var mainSource: Int = 0
     @AppStorage(TAKeys.mainAssetID) private var mainAssetID: String = ""
     @AppStorage(TAKeys.mainBlurRadius) private var mainRadiusSetting: Double = 40
     @AppStorage(TAKeys.mainBlurStyle) private var mainBlurStyle: Int = 1
-    @AppStorage(TAKeys.iconAnim) private var iconAnim: Bool = true
     @AppStorage(TAKeys.columns) private var columns: Int = 5
     @AppStorage(TAKeys.showDuration) private var showDuration: Bool = true
 
-    @State private var pickerItem: PhotosPickerItem?
     @State private var mainPickerItem: PhotosPickerItem?
     @State private var mainPreview: UIImage?
-    @State private var splashPreview: UIImage?
     @State private var cacheBytes: Int = 0
     @State private var cacheCount: Int = 0
     @State private var showClearDone = false
@@ -313,61 +155,6 @@ struct SettingsView: View {
                     Text("背景")
                 } footer: {
                     Text("开启后主界面用最近一张照片做淡白色磨砂底，往下滑照片会透出来一点；关闭则回到纯色背景。")
-                }
-                .listRowBackground(Color(.secondarySystemGroupedBackground))
-
-                // MARK: 启动页
-                Section {
-                    Toggle("显示启动遮罩", isOn: $splashEnabled)
-
-                    TASegmented(value: $splashSource, items: [(0, "第一张照片"), (1, "自定义图片")])
-                    .onChange(of: splashSource) { _, newValue in
-                        if newValue == 0 { pickerItem = nil }
-                    }
-
-                    if splashSource == 1 {
-                        PhotosPicker(selection: $pickerItem, matching: .images) {
-                            HStack {
-                                Text("选择图片")
-                                Spacer()
-                                if let splashPreview {
-                                    Image(uiImage: splashPreview)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: 34, height: 34)
-                                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                                } else {
-                                    Text("未选择").foregroundStyle(.secondary)
-                                }
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                        .onChange(of: pickerItem) { _, item in
-                            guard let item else { return }
-                            Task { await loadCustom(item) }
-                        }
-                    }
-
-                    HStack {
-                        Text("模糊半径")
-                        Slider(value: $blurRadiusSetting, in: 0...100, step: 2) {
-                            Text("模糊半径")
-                        }
-                        Text("\(Int(blurRadiusSetting))")
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .frame(width: 34, alignment: .trailing)
-                    }
-
-                    TASegmented(value: $blurStyle, items: [(0, "纯模糊"), (1, "磨砂白"), (2, "磨砂暗")])
-
-                    Toggle("图标动画", isOn: $iconAnim)
-                } header: {
-                    Text("启动页")
-                } footer: {
-                    Text("启动时用你选的照片做模糊底，中间图标轻微呼吸；照片读完自动淡出。模糊半径越大越糊，磨砂白更通透。")
                 }
                 .listRowBackground(Color(.secondarySystemGroupedBackground))
 
@@ -509,7 +296,6 @@ struct SettingsView: View {
             }
             #endif
             refreshCacheInfo()
-            splashPreview = TAFiles.image(TAFiles.splashCustomName)
             mainPreview = TAFiles.image(TAFiles.mainCustomName)
         }
         .sheet(isPresented: $showSupport) {
@@ -552,20 +338,6 @@ struct SettingsView: View {
         cacheCount = ThumbnailCache.usedCount
     }
 
-    /// PhotosPicker 给的是临时副本：这里把它转成一个相册里的 PHAsset，
-    /// 只为了记住 localIdentifier（重启后还能取到）。
-    private func loadCustom(_ item: PhotosPickerItem) async {
-        guard let data = try? await item.loadTransferable(type: Data.self),
-              let image = UIImage(data: data) else { return }
-        // 统一落盘：受限图库下 itemIdentifier 换不到 PHAsset，存文件才靠得住
-        TAFiles.save(image, as: TAFiles.splashCustomName)
-        await MainActor.run {
-            splashPreview = image
-            splashSource = 1
-            splashAssetID = ""
-        }
-    }
-
     private func loadMainCustom(_ item: PhotosPickerItem) async {
         guard let data = try? await item.loadTransferable(type: Data.self),
               let image = UIImage(data: data) else { return }
@@ -575,11 +347,6 @@ struct SettingsView: View {
             mainSource = 1
             mainAssetID = ""
         }
-    }
-
-    static func customSplashURL() -> URL? {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("splash-custom.png")
     }
 }
 // MARK: - 主界面背景

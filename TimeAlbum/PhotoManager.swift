@@ -89,6 +89,9 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         super.init()
         // 不在 init 里立刻注册照片库监听：notDetermined 阶段一注册就会触发系统权限弹窗，
         // 监听要等授权之后再挂，好把弹窗推迟到欢迎页最后一步。
+        // 但要先同步一次当前授权状态：之前授权过的 App 冷启动时若默认停在
+        // notDetermined，根视图会先搭一遍欢迎占位、再翻成主标签页，多一帧白/灰闪。
+        authorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     }
 
     /// 授权后再挂照片库变化监听；重复调用幂等。
