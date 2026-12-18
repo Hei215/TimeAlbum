@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>相册 2.37（Build 37）下载 · 按时间分类的相册</title>
+<title>相册 2.38（Build 38）下载 · 按时间分类的相册</title>
 <meta name="description" content="相册——主打按时间分类的 iOS 相册。照片按拍摄日期自动排成时间线，按天分组，比系统相册更直观、更简洁。支持未签名 IPA、源码包与网盘下载。">
 <style>
 :root{
@@ -179,14 +179,14 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
     <p class="lede">告别原生相册错综复杂的排列方式，用时间排序，简洁高效。<b>打开就是时间，往上滑就是过去。</b></p>
 
     <div class="meta">
-      <span>版本 2.37（Build 37）</span>
+      <span>版本 2.38（Build 38）</span>
       <span>iOS 26.0 及以上</span>
       <span>未签名 · 需自签</span>
     </div>
 
     <div class="cta" id="download">
       <a class="btn glass-blue btn-primary" id="dl-primary" rel="noopener"
-         href="./files/TimeAlbum-2.37-b37-unsigned.ipa" download="TimeAlbum-2.37-b37-unsigned.ipa">
+         href="./files/TimeAlbum-2.38-b38-unsigned.ipa" download="TimeAlbum-2.38-b38-unsigned.ipa">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>
         <span>下载 iOS 版</span>
       </a>
@@ -196,7 +196,7 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
         <span>网盘下载</span>
       </a>
       <a class="btn glass btn-ghost" id="dl-source" rel="noopener"
-         href="./files/TimeAlbum-2.37-b37-source.zip" download="TimeAlbum-2.37-b37-source.zip">下载源码包</a>
+         href="./files/TimeAlbum-2.38-b38-source.zip" download="TimeAlbum-2.38-b38-source.zip">下载源码包</a>
     </div>
     <p class="hint">未签名，需用 Sideloadly / AltStore / TrollStore 自签；网盘里的包与 GitHub 一致，提取码已写在链接里</p>
   </section>
@@ -292,7 +292,17 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
 
   <div class="block">
     <div class="card">
-      <div class="row"><span class="k">2.37 · Build 37</span><span class="v">2026-12-18 · 最新</span></div>
+      <div class="row"><span class="k">2.38 · Build 38</span><span class="v">2026-12-18 · 最新</span></div>
+      <ul class="notes">
+        <li><b>大图放大后不再误退出</b>：放大态平移看细节由照片手势接管，外层下拉退出手势锁定，往下推图不会再被预判成退出。</li>
+        <li><b>启动页换回原始图标、去掉白底卡</b>：花朵用素材原图，不再自绘变形；图标后方白色底卡移除，入场放慢、停留加长，能看清动画。</li>
+        <li><b>消掉启动中间灰块</b>：兜底底色与启动屏统一，不再闪出一块灰。</li>
+        <li><b>欢迎页光晕脉冲加强</b>：背景光斑和图标呼吸圈更明显，随分页主题色同步过渡。</li>
+        <li><b>操作提示气泡复核</b>：磨砂玻璃卡片、主题色描边、渐变胶囊按钮在真机上生效。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="row"><span class="k">2.37 · Build 37</span><span class="v">2026-12-18</span></div>
       <ul class="notes">
         <li><b>启动遮罩不再残留图标卡片</b>：整层（含图标、文字）一起淡出后再移除；底图没加载时兜底改成深色底加柔和品牌色光，不再露出死灰。</li>
         <li><b>图标花瓣拆分入场</b>：10 片花瓣从四散位置错开飞入、弹簧合拢成完整花朵，入场节奏更大胆。</li>
@@ -368,14 +378,14 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
 
   <section class="files block">
     <div class="card">
-      <div class="row"><span class="k">安装包</span><span class="v"><code>TimeAlbum-2.37-b37-unsigned.ipa</code></span></div>
-      <div class="row"><span class="k">源码包</span><span class="v"><code>TimeAlbum-2.37-b37-source.zip</code></span></div>
+      <div class="row"><span class="k">安装包</span><span class="v"><code>TimeAlbum-2.38-b38-unsigned.ipa</code></span></div>
+      <div class="row"><span class="k">源码包</span><span class="v"><code>TimeAlbum-2.38-b38-source.zip</code></span></div>
       <div class="row"><span class="k">系统要求</span><span class="v">iOS 26.0 及以上</span></div>
       <div class="row"><span class="k">签名</span><span class="v">未签名，需自行签名后安装</span></div>
     </div>
     <div class="card">
       <div class="row"><span class="k">Bundle ID</span><span class="v"><code>com.example.TimeAlbum</code></span></div>
-      <div class="row"><span class="k">版本</span><span class="v"><code>2.37</code> · <code>CFBundleVersion 37</code></span></div>
+      <div class="row"><span class="k">版本</span><span class="v"><code>2.38</code> · <code>CFBundleVersion 38</code></span></div>
       <div class="row"><span class="k">技术栈</span><span class="v">SwiftUI + PhotoKit，纯本地</span></div>
       <div class="row"><span class="k">源码内容</span><span class="v">含 <code>TimeAlbum/</code> 与 <code>TimeAlbum.xcodeproj</code></span></div>
     </div>
@@ -385,7 +395,7 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
 
   <footer>
     <p class="who">相册 · TimeAlbum</p>
-    <p>2.37 (Build 37) · 本地处理，不上传</p>
+    <p>2.38 (Build 38) · 本地处理，不上传</p>
     <p>Made for iPhone · 适配深色模式</p>
   </footer>
 
