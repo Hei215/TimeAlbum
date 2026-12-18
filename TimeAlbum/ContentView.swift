@@ -225,7 +225,7 @@ struct ContentView: View {
         .onChange(of: settingColumns) { _, newValue in
             withAnimation(.snappy(duration: 0.22)) { gridColumns = newValue }
         }
-        // 启动遮罩：照片读完就淡出，最少停留 0.9 秒、最多 2 秒
+        // 启动遮罩：照片读完就淡出，最少停留 1.5 秒、最多 3.5 秒，图标入场动画要看得清
         .overlay {
             if showSplash && splashEnabled {
                 SplashView(asset: splashBackdropAsset, exiting: splashExiting)
@@ -246,14 +246,14 @@ struct ContentView: View {
             .allowsHitTesting(showCoach)
         }
         .task {
-            try? await Task.sleep(nanoseconds: 600_000_000)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
             var ticks = 0
-            while showSplash && ticks < 11 {
+            while showSplash && ticks < 20 {
                 if !photoManager.groups.isEmpty { break }
-                try? await Task.sleep(nanoseconds: 100_000_000)
+                try? await Task.sleep(nanoseconds: 120_000_000)
                 ticks += 1
             }
-            try? await Task.sleep(nanoseconds: 120_000_000)
+            try? await Task.sleep(nanoseconds: 150_000_000)
             hideSplash()
         }
         .onReceive(NotificationCenter.default.publisher(for: .favoritesChanged)) { _ in

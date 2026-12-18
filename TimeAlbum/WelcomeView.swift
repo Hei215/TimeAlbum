@@ -181,7 +181,7 @@ struct WelcomeView: View {
     private func glyph(for item: Item, index: Int, height: CGFloat) -> some View {
         ZStack {
             Circle()
-                .fill(accent.opacity(0.10))
+                .fill(accent.opacity(0.14))
                 .frame(width: 230, height: 230)
                 .blur(radius: 34)
 
@@ -504,13 +504,13 @@ private struct AuroraGlow: View {
                 let w = max(geo.size.width, 1)
                 let h = max(geo.size.height, 1)
                 ZStack {
-                    blob(accent.opacity(0.34), size: w * 1.02)
+                    blob(accent.opacity(0.42), size: w * 1.02)
                         .offset(x: sin(t / 7.0) * w * 0.20 - w * 0.06,
                                 y: cos(t / 9.0) * h * 0.10 - h * 0.20)
-                    blob(accent.opacity(0.20), size: w * 0.88)
+                    blob(accent.opacity(0.26), size: w * 0.88)
                         .offset(x: cos(t / 8.5) * w * 0.24 + w * 0.12,
                                 y: sin(t / 11.0) * h * 0.12 + h * 0.03)
-                    blob(accent.opacity(0.14), size: w * 0.76)
+                    blob(accent.opacity(0.18), size: w * 0.76)
                         .offset(x: sin(t / 10.0 + 1.2) * w * 0.20,
                                 y: cos(t / 12.5) * h * 0.14 + h * 0.24)
                 }
@@ -748,14 +748,14 @@ private struct GlyphHalo: View {
 
     var body: some View {
         ZStack {
-            ForEach(0..<2, id: \.self) { i in
+            ForEach(0..<3, id: \.self) { i in
                 Circle()
-                    .fill(accent.opacity(0.16 - Double(i) * 0.06))
-                    .frame(width: 196 + CGFloat(i) * 86, height: 196 + CGFloat(i) * 86)
-                    .blur(radius: 40 + CGFloat(i) * 18)
-                    .scaleEffect(pulse ? 1.0 : 0.88)
+                    .fill(accent.opacity([0.26, 0.15, 0.08][i]))
+                    .frame(width: 196 + CGFloat(i) * 84, height: 196 + CGFloat(i) * 84)
+                    .blur(radius: 34 + CGFloat(i) * 18)
+                    .scaleEffect(pulse ? 1.0 + CGFloat(i) * 0.06 : 0.84 + CGFloat(i) * 0.03)
                     .animation(
-                        .easeInOut(duration: 3.2 + Double(i) * 0.8)
+                        .easeInOut(duration: 2.8 + Double(i) * 0.8)
                             .repeatForever(autoreverses: true),
                         value: pulse
                     )

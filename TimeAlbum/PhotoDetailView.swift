@@ -20,6 +20,9 @@ final class DetailChrome: ObservableObject {
     /// 每次「用户动了一下」加一。自动收起靠监听它重新计时，
     /// 这样点播放、拖进度、翻页都不会被计时器半路打断。
     @Published var interaction = 0
+    /// 当前照片是否处于放大态。放大后平移看细节，外层下拉退出手势必须关掉，
+    /// 否则一往下推图就被预判成滑动退出。
+    @Published var zoomed = false
     func toggle() { visible.toggle(); interaction += 1 }
     func show() { if !visible { visible = true }; interaction += 1 }
     func hide() { if visible { visible = false } }
@@ -407,6 +410,8 @@ struct PhotoDetailView: View {
     private var dismissDragGesture: some Gesture {
         DragGesture(minimumDistance: 10)
             .onChanged { value in
+                // 放大态：平移由照片手势接管，外层下拉退出一律不响应
+                guard !chrome.zoomed else { return }
                 let dy = value.translation.height
                 let dx = value.translation.width
                 guard abs(dy) > abs(dx) * 1.2, dy > 0 else { return }
@@ -414,6 +419,7 @@ struct PhotoDetailView: View {
                 dragOffset = min(28, dy * 0.22)
             }
             .onEnded { value in
+                guard !chrome.zoomed else { dragOffset = 0; return }
                 let dy = value.translation.height
                 let dx = value.translation.width
                 guard abs(dy) > abs(dx) else {
@@ -1337,7 +1343,7 @@ struct PhotoPageView: View {
         if asset.mediaType == .video {
             VideoPlayerView(asset: asset, state: state, chrome: chrome, onTap: onTap)
         } else {
-            ZoomablePhotoView(asset: asset, isCurrent: state.isCurrent, onSingleTap: onTap)
+            ZoomablePhotoView(asset: asset, isCurrent: state.isCurrent, chrome: chrome, onSingleTap: onTap)
         }
     }
 }
@@ -1708,6 +1714,8 @@ struct ZoomablePhotoView: View {
     /// 只有当页才跑实况文本识别：VisionKit 分析很吃 CPU，
     /// 左右两页跟着一起分析，滑动就会一顿一顿的
     var isCurrent: Bool = true
+    /// 共享放大态：放大后锁住外层下拉退出手势
+    @ObservedObject var chrome: DetailChrome = DetailChrome()
     var onSingleTap: (CGPoint) -> Void = { _ in }
     @State private var image: UIImage?
     @State private var scale: CGFloat = 1
@@ -1732,9 +1740,10 @@ struct ZoomablePhotoView: View {
         return abs(imageAspect - boxAspect) / boxAspect <= 0.08
     }
 
-    init(asset: PHAsset, isCurrent: Bool = true, onSingleTap: @escaping (CGPoint) -> Void = { _ in }) {
+    init(asset: PHAsset, isCurrent: Bool = true, chrome: DetailChrome = DetailChrome(), onSingleTap: @escaping (CGPoint) -> Void = { _ in }) {
         self.asset = asset
         self.isCurrent = isCurrent
+        self.chrome = chrome
         self.onSingleTap = onSingleTap
         // 同步取首帧：转场一开始就要有画面，不能先白屏再转圈
         _image = State(initialValue: LargeImageCache.firstFrame(for: asset))
@@ -1851,6 +1860,9 @@ struct ZoomablePhotoView: View {
         // 不给 ignoresSafeArea 的话它会按安全区收边，geo 只有 ≈812 高，
         // 截图那种和屏幕同比例的图就会在上下各留一条（沉浸态看是黑边）。
         .ignoresSafeArea()
+        .onChange(of: scale) { _, newScale in
+            chrome.zoomed = newScale > 1.01
+        }
         .task(id: asset.localIdentifier) {
             // 换图时清掉上一张的缩放状态
             scale = 1

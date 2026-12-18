@@ -108,16 +108,20 @@ struct SplashView: View {
                 )
 
                 VStack(spacing: 18) {
-                    FlowerMark(animate: enter, breathe: breathe)
-                        .frame(width: 104, height: 104)
-                        .shadow(color: .black.opacity(0.28), radius: 22, y: 10)
+                    Image("AppIconMark")
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 108, height: 108)
+                        .opacity(enter ? 1 : 0)
+                        .scaleEffect(enter ? (breathe ? 1.04 : 1.0) : 0.82)
+                        .shadow(color: .black.opacity(0.30), radius: 24, y: 10)
 
                     Text("相册")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.92))
                         .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
                         .opacity(enter ? 1 : 0)
-                        .offset(y: enter ? 0 : 8)
+                        .offset(y: enter ? 0 : 10)
                 }
                 // 退场：图标、文字和背景同一层一起淡出，不再单独留下卡片
                 .opacity(exiting ? 0 : 1)
@@ -126,9 +130,10 @@ struct SplashView: View {
             .ignoresSafeArea()
         }
         .onAppear {
-            withAnimation(.spring(response: 0.72, dampingFraction: 0.78)) { enter = true }
+            // 入场放慢：先淡入 + 轻微放大合拢，让人看清图标；呼吸节奏也压慢
+            withAnimation(.spring(response: 1.05, dampingFraction: 0.82)) { enter = true }
             if iconAnim {
-                withAnimation(.easeInOut(duration: 1.5).repeatForever(autoreverses: true)) {
+                withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) {
                     breathe = true
                 }
             }
@@ -144,80 +149,6 @@ struct SplashView: View {
             await ThumbnailGate.shared.release()
             if let img { backdrop = img }
         }
-    }
-}
-
-/// 启动页花形图标：10 片花瓣各自独立成层，入场时从四散位置错开飞入、合成完整花朵。
-private struct FlowerMark: View {
-    let animate: Bool
-    let breathe: Bool
-
-    /// 花瓣颜色（顺时针，从正上方开始），和 App 图标保持一致的彩虹轮
-    private let petals: [Color] = [
-        Color(red: 1.00, green: 0.59, blue: 0.00), // 橙
-        Color(red: 1.00, green: 0.80, blue: 0.00), // 黄
-        Color(red: 0.66, green: 0.85, blue: 0.24), // 黄绿
-        Color(red: 0.20, green: 0.78, blue: 0.35), // 绿
-        Color(red: 0.19, green: 0.84, blue: 0.78), // 青
-        Color(red: 0.04, green: 0.52, blue: 1.00), // 蓝
-        Color(red: 0.48, green: 0.35, blue: 0.98), // 紫
-        Color(red: 0.69, green: 0.32, blue: 0.87), // 品紫
-        Color(red: 1.00, green: 0.22, blue: 0.37), // 粉
-        Color(red: 1.00, green: 0.27, blue: 0.23)  // 红
-    ]
-
-    var body: some View {
-        ZStack {
-            // 白色圆角底卡（替代素材图自带的白底）
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(Color.white)
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(.white.opacity(0.22), lineWidth: 0.8)
-
-            ZStack {
-                ForEach(petals.indices, id: \.self) { i in
-                    Petal(color: petals[i],
-                          angle: Double(i) * 360.0 / Double(petals.count),
-                          index: i,
-                          animate: animate,
-                          breathe: breathe)
-                }
-                // 花心留白
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: 18, height: 18)
-            }
-            .frame(width: 84, height: 84)
-        }
-    }
-}
-
-private struct Petal: View {
-    let color: Color
-    let angle: Double
-    let index: Int
-    let animate: Bool
-    let breathe: Bool
-
-    var body: some View {
-        Ellipse()
-            .fill(color.opacity(0.92))
-            .frame(width: 23, height: 62)
-            .offset(y: -31)
-            .rotationEffect(.degrees(angle))
-            // 入场：花瓣从中心外散、缩小并多转一个角度，随后弹簧回位；
-            // 每片错一点点延迟，形成花瓣依次合拢的层次
-            .scaleEffect(animate ? 1 : 0.15)
-            .opacity(animate ? 1 : 0)
-            .rotationEffect(.degrees(animate ? 0 : 28))
-            .offset(x: animate ? 0 : 26, y: animate ? 0 : -20)
-            .animation(
-                .spring(response: 0.62, dampingFraction: 0.62)
-                    .delay(0.06 + Double(index) * 0.045),
-                value: animate
-            )
-            // 整体呼吸（花瓣跟着同一份呼吸状态缩放）
-            .scaleEffect(breathe ? 1.035 : 1.0, anchor: .center)
     }
 }
 
