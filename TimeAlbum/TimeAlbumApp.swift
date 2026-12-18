@@ -43,6 +43,10 @@ struct SplashView: View {
     @State private var backdrop: UIImage?
     @State private var enter = false
     @State private var breathe = false
+    // 图标关键帧入场：初始缩小透明带一点倾斜 → 回弹放大 → 落位归正
+    @State private var iconScale: CGFloat = 0.48
+    @State private var iconOpacity: CGFloat = 0
+    @State private var iconRotation: Double = -14
 
     private var blurRadius: CGFloat { CGFloat(blurRadiusSetting) }
 
@@ -112,8 +116,9 @@ struct SplashView: View {
                         .resizable()
                         .interpolation(.high)
                         .frame(width: 108, height: 108)
-                        .opacity(enter ? 1 : 0)
-                        .scaleEffect(enter ? (breathe ? 1.04 : 1.0) : 0.82)
+                        .opacity(iconOpacity)
+                        .scaleEffect(iconScale * (breathe ? 1.10 : 1.0))
+                        .rotationEffect(.degrees(iconRotation))
                         .shadow(color: .black.opacity(0.30), radius: 24, y: 10)
 
                     Text("相册")
@@ -130,13 +135,29 @@ struct SplashView: View {
             .ignoresSafeArea()
         }
         .onAppear {
-            // 入场放慢：先淡入 + 轻微放大合拢，让人看清图标；呼吸节奏也压慢
-            withAnimation(.spring(response: 1.05, dampingFraction: 0.82)) { enter = true }
+            // 关键帧入场：缩小透明 → 回弹放大 → 落位归正，素材图本身不变形
             if iconAnim {
-                withAnimation(.easeInOut(duration: 2.6).repeatForever(autoreverses: true)) {
-                    breathe = true
+                withAnimation(.spring(response: 0.27, dampingFraction: 0.70)) {
+                    iconOpacity = 1
+                    iconScale = 1.18
+                    iconRotation = 0
                 }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                        iconScale = 1.0
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) {
+                    withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                        breathe = true
+                    }
+                }
+            } else {
+                iconOpacity = 1
+                iconScale = 1.0
+                iconRotation = 0
             }
+            withAnimation(.spring(response: 1.05, dampingFraction: 0.82)) { enter = true }
         }
         .task(id: asset?.localIdentifier) {
             if splashSource == 1, let fileImage = TAFiles.image(TAFiles.splashCustomName) {
@@ -474,9 +495,9 @@ struct SettingsView: View {
                 }
                 .listRowBackground(Color(.secondarySystemGroupedBackground))
         }
-        // Form 自带一层不透明底，不去掉的话背景层永远被盖住
+        // 设置页走系统分组列表：浅灰底 + 白色圆角卡片，不叠照片模糊底，避免控件和背景糊成同色
         .scrollContentBackground(.hidden)
-        .background(.clear)
+        .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
         .enableSwipeBack()
@@ -502,7 +523,6 @@ struct SettingsView: View {
         .alert("已清除", isPresented: $showClearDone) {
             Button("好", role: .cancel) {}
         }
-        .taBackdrop()
     }
 
     /// 关于页里统一方角图标，尺寸和名字行对齐

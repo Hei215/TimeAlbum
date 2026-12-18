@@ -125,20 +125,30 @@ struct ContentView: View {
             switch photoManager.authorizationStatus {
             case .authorized, .limited:
                 mainTabView
-            case .notDetermined:
-                requestView
-            default:
+            case .denied, .restricted:
                 deniedView
+            default:
+                // 未决定：只铺一层纯色占位，不构建主标签页/设置页/相簿页，
+                // 避免这些页面在欢迎页之前提前触碰 PhotoKit 而抢弹系统权限框。
+                // 授权后根视图会自动切到 mainTabView。
+                welcomePlaceholder
             }
         }
         .task {
-            if photoManager.authorizationStatus == .notDetermined {
-                await photoManager.requestAuthorization()
-            } else if photoManager.authorizationStatus == .authorized ||
-                        photoManager.authorizationStatus == .limited {
+            switch photoManager.authorizationStatus {
+            case .authorized, .limited:
+                photoManager.startObserving()
                 await photoManager.loadPhotos()
                 await photoManager.loadTrash()
                 await photoManager.loadAlbums()
+            case .notDetermined:
+                // 已经看过欢迎页却仍未授权（上次退出前没给权限），这里补一次；
+                // 首次用户不主动请求，等欢迎页最后一页按钮触发
+                if welcomeSeen {
+                    await photoManager.requestAuthorization()
+                }
+            default:
+                break
             }
         }
         .sheet(isPresented: $showMultiShare) { ShareSheet(activityItems: multiShareItems) }
@@ -179,6 +189,10 @@ struct ContentView: View {
                 WelcomeView(photoManager: photoManager) {
                     welcomeSeen = true
                     withAnimation(.easeInOut(duration: 0.3)) { showWelcome = false }
+                    // 跳过或走完欢迎后仍未授权：这里补一次系统弹窗，主界面不能一直空着
+                    if photoManager.authorizationStatus == .notDetermined {
+                        Task { await photoManager.requestAuthorization() }
+                    }
                     // 欢迎页看完，紧接着把「怎么用」指一遍
                     scheduleCoach(after: 0.9)
                 }
@@ -188,7 +202,7 @@ struct ContentView: View {
         }
         .onChange(of: showSplash) { _, value in
             guard !value, !welcomeSeen else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { showWelcome = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { showWelcome = true }
         }
         .onReceive(NotificationCenter.default.publisher(for: .taShowWelcome)) { _ in
             showWelcome = true
@@ -214,11 +228,13 @@ struct ContentView: View {
             favoriteIDs = FavoritesStore.load()
             gridColumns = settingColumns
             if !splashEnabled { showSplash = false }
-            // 老版本存在本地的收藏，一次性写进系统相册
-            photoManager.migrateLocalFavoritesToSystemIfNeeded()
+            // 老版本存在本地的收藏，一次性写进系统相册（未授权阶段不碰 PhotoKit）
+            if photoManager.authorizationStatus != .notDetermined {
+                photoManager.migrateLocalFavoritesToSystemIfNeeded()
+            }
             // 启动遮罩关掉的情况，onChange 不会触发，这里补一次
             if !showSplash && !welcomeSeen {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showWelcome = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { showWelcome = true }
             }
             scheduleCoach(after: 1.4)
         }
@@ -341,6 +357,8 @@ struct ContentView: View {
 
     /// 主界面背景底图：设置里选了「自定义图片」就用那张，否则用最近一张照片
     private var mainBackdropAsset: PHAsset? {
+        // 未授权阶段不碰 PhotoKit，避免在欢迎页之前被系统抢弹权限框
+        guard photoManager.authorizationStatus != .notDetermined else { return nil }
         if mainSource == 1, !mainAssetID.isEmpty,
            let custom = PHAsset.fetchAssets(withLocalIdentifiers: [mainAssetID], options: nil).firstObject {
             return custom
@@ -362,6 +380,8 @@ struct ContentView: View {
 
     /// 启动遮罩的底图：设置里选了「自定义图片」就用那张，否则用最近一张照片
     private var splashBackdropAsset: PHAsset? {
+        // 未授权阶段不要碰 PhotoKit，避免在欢迎页之前被系统抢弹权限框
+        guard photoManager.authorizationStatus != .notDetermined else { return nil }
         if splashSource == 1, !splashAssetID.isEmpty,
            let custom = PHAsset.fetchAssets(withLocalIdentifiers: [splashAssetID], options: nil).firstObject {
             return custom
@@ -371,8 +391,12 @@ struct ContentView: View {
 
     private func hideSplash() {
         guard showSplash else { return }
-        // 先让整层（含图标卡片）淡出，动画结束再移除节点，防止残留
+        // 先让整层（含图标卡片）一起淡出，动画结束再移除节点，防止残留。
+        // 欢迎页在遮罩刚退场时就开始淡入，和遮罩做交叉淡入，避免中间露出一帧空白占位。
         withAnimation(.easeOut(duration: 0.35)) { splashExiting = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+            if !welcomeSeen { showWelcome = true }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             showSplash = false
         }
@@ -455,7 +479,9 @@ struct ContentView: View {
         .tabBarMinimizeBehavior(.never)
         .task {
             // 首屏兜底：权限已存在但根节点 .task 错过时机时，也要主动读取一次。
-            if photoManager.groups.isEmpty {
+            // 未授权阶段不读库，避免在欢迎页之前被系统抢弹权限框。
+            if photoManager.groups.isEmpty,
+               photoManager.authorizationStatus == .authorized || photoManager.authorizationStatus == .limited {
                 await photoManager.loadPhotos()
             }
             #if DEBUG
@@ -526,6 +552,7 @@ struct ContentView: View {
             photoManager.authorizationStatus = status
         }
         guard status == .authorized || status == .limited else { return }
+        photoManager.startObserving()
 
         let away = lastBackgroundAt.map { Date().timeIntervalSince($0) } ?? .greatestFiniteMagnitude
         lastBackgroundAt = nil
@@ -1529,6 +1556,21 @@ struct ContentView: View {
     }
 
     // MARK: - 权限视图
+    /// 未授权阶段的纯色占位：不构建任何标签页，避免提前触碰 PhotoKit。
+    private var welcomePlaceholder: some View {
+        // 未授权占位：底色与欢迎页第一屏（蓝）柔渐变保持一致，
+        // 避免启动遮罩退场、欢迎页淡入之间露出一块纯白/纯灰的闪屏。
+        LinearGradient(
+            colors: [
+                Color(red: 0.00, green: 0.48, blue: 1.00).opacity(0.12),
+                Color(.systemBackground).opacity(0.4),
+                Color(.systemBackground)
+            ],
+            startPoint: .top, endPoint: .bottom
+        )
+        .ignoresSafeArea()
+    }
+
     private var requestView: some View {
         VStack(spacing: 20) {
             Image(systemName: "photo.stack").font(.system(size: 64)).foregroundStyle(.blue)

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Photos
 
 /// 首次启动的欢迎 / 引导页
@@ -85,12 +86,17 @@ struct WelcomeView: View {
 
     // MARK: - 组件
 
-    /// 背景：系统底色 + 一层缓慢呼吸的光晕；光晕跟随当前页主题色平滑过渡
+    /// 背景：主题色纵向柔渐变打底 + 缓慢漂移的光晕；颜色随当前页平滑过渡，不做硬分层
     private var backdrop: some View {
-        Color(.systemBackground)
-            .overlay { AuroraGlow(accent: accent) }
-            .ignoresSafeArea()
-            .animation(.easeInOut(duration: 0.6), value: page)
+        ZStack {
+            LinearGradient(
+                colors: [accent.opacity(0.12), Color(.systemBackground).opacity(0.4), Color(.systemBackground)],
+                startPoint: .top, endPoint: .bottom
+            )
+            AuroraGlow(accent: accent)
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.6), value: page)
     }
 
     private var topBar: some View {
@@ -223,6 +229,8 @@ struct WelcomeView: View {
             }
 
             Button {
+                // 统一轻触感：主按钮点一下给一次轻反馈
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 // 以前这里靠 withAnimation 推进 page，连点或动画没走完时点击会被丢掉，
                 // 表现就是「点继续没反应」。现在点击直接推进，动画只负责视觉过渡。
                 if isLast {
@@ -504,15 +512,15 @@ private struct AuroraGlow: View {
                 let w = max(geo.size.width, 1)
                 let h = max(geo.size.height, 1)
                 ZStack {
-                    blob(accent.opacity(0.42), size: w * 1.02)
-                        .offset(x: sin(t / 7.0) * w * 0.20 - w * 0.06,
-                                y: cos(t / 9.0) * h * 0.10 - h * 0.20)
-                    blob(accent.opacity(0.26), size: w * 0.88)
-                        .offset(x: cos(t / 8.5) * w * 0.24 + w * 0.12,
-                                y: sin(t / 11.0) * h * 0.12 + h * 0.03)
-                    blob(accent.opacity(0.18), size: w * 0.76)
-                        .offset(x: sin(t / 10.0 + 1.2) * w * 0.20,
-                                y: cos(t / 12.5) * h * 0.14 + h * 0.24)
+                    blob(accent.opacity(0.50), size: w * 1.05)
+                        .offset(x: sin(t * 2.0) * w * 0.30 - w * 0.06,
+                                y: cos(t * 1.6) * h * 0.20 - h * 0.20)
+                    blob(accent.opacity(0.34), size: w * 0.92)
+                        .offset(x: cos(t * 1.7) * w * 0.32 + w * 0.12,
+                                y: sin(t * 1.4) * h * 0.22 + h * 0.03)
+                    blob(accent.opacity(0.24), size: w * 0.80)
+                        .offset(x: sin(t * 1.3 + 1.2) * w * 0.28,
+                                y: cos(t * 1.1) * h * 0.24 + h * 0.24)
                 }
                 .frame(width: w, height: h)
             }
@@ -524,7 +532,7 @@ private struct AuroraGlow: View {
         Circle()
             .fill(color)
             .frame(width: size, height: size)
-            .blur(radius: size * 0.24)
+            .blur(radius: size * 0.20)
     }
 }
 

@@ -93,6 +93,14 @@ struct AlbumsView: View {
             Text("只在本 App 内显示，不会修改系统相簿。")
         }
         .taBackdrop()
+        #if DEBUG
+        .onAppear {
+            if ProcessInfo.processInfo.environment["TA_OPEN_ALBUM"] == "1",
+               let first = shownAlbums.first {
+                openAlbum = first
+            }
+        }
+        #endif
     }
 
     /// 新建相簿：直接写到系统照片库，成功后重新拉一遍相簿列表
@@ -1032,6 +1040,11 @@ struct AddToAlbumSheet: View {
     }
 
     private func loadAlbums() {
+        // 未授权阶段不碰 PhotoKit，避免在欢迎页之前被系统抢弹权限框
+        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) != .notDetermined else {
+            albums = []
+            return
+        }
         var result: [PHAssetCollection] = []
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "localizedTitle", ascending: true)]

@@ -83,15 +83,25 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     /// 编辑保存那一刻如果正好在加载，新照片就再也不会出现，除非手动刷新。
     private var needsReload = false
 
+    private var observing = false
+
     override init() {
         super.init()
+        // 不在 init 里立刻注册照片库监听：notDetermined 阶段一注册就会触发系统权限弹窗，
+        // 监听要等授权之后再挂，好把弹窗推迟到欢迎页最后一步。
+    }
+
+    /// 授权后再挂照片库变化监听；重复调用幂等。
+    func startObserving() {
+        guard !observing else { return }
+        observing = true
         PHPhotoLibrary.shared().register(self)
     }
 
-    // 不在此处注销照片库变化监听。
-    // PhotoManager 由 @StateObject 持有，与 App 进程同生命周期，
-    // 观察者会随进程结束一并释放，手动注销既无必要，也不会引入
-    // 与 SDK 方法签名不一致的编译风险。
+    /// 是否已拿到可用的照片权限（未决定 / 拒绝 / 受限都不读库）
+    private func hasAccess() -> Bool {
+        authorizationStatus == .authorized || authorizationStatus == .limited
+    }
 
     /// PhotoKit 会在任意线程回调；这里显式标为 nonisolated 满足协议要求，
     /// 再跳回主线程刷新界面，避免 Swift 6 的跨 actor 并发警告。
@@ -116,6 +126,7 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         authorizationStatus = status
         if status == .authorized || status == .limited {
+            startObserving()
             await loadPhotos()
             await loadTrash()
             await loadAlbums()
@@ -128,6 +139,7 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     /// 按固定顺序排在自建相簿前面——和系统「照片」的分区一致。
     /// 全景、长曝光这类不常翻的智能相簿不收，避免列表被塞满。
     func loadAlbums() async {
+        guard hasAccess() else { return }
         var smart: [AlbumModel] = []
         var user: [AlbumModel] = []
 
@@ -252,6 +264,7 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func loadPhotos() async {
+        guard hasAccess() else { return }
         guard !isLoading else {
             needsReload = true
             return
@@ -354,6 +367,7 @@ final class PhotoManager: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func loadTrash() async {
+        guard hasAccess() else { return }
         let rec = trashRecord()
         guard !rec.isEmpty else { trashedPhotos = []; return }
         let result = PHAsset.fetchAssets(withLocalIdentifiers: Array(rec.keys), options: nil)
@@ -696,6 +710,8 @@ enum TAFiles {
 extension PhotoManager {
     /// 全局背景兜底用的「最近一张照片」
     static func latestAsset() -> PHAsset? {
+        // 未授权阶段不碰 PhotoKit，避免在欢迎页之前被系统抢弹权限框
+        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) != .notDetermined else { return nil }
         let o = PHFetchOptions()
         o.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         o.fetchLimit = 1

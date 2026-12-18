@@ -172,6 +172,18 @@ struct SwipeBackEnabler: UIViewControllerRepresentable {
             // 只有栈里还有上一页才允许返回；转场进行中也不接管
             return nav.viewControllers.count > 1 && nav.transitionCoordinator == nil
         }
+
+        // 让边缘返回手势和列表滚动 / 格子拖选同时识别，
+        // 不要被页面里的其它手势挤掉，否则会出现「右滑经常没反应」。
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            false
+        }
     }
 }
 

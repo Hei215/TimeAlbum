@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>相册 2.38（Build 38）下载 · 按时间分类的相册</title>
+<title>相册 2.32（Build 32）下载 · 按时间分类的相册</title>
 <meta name="description" content="相册——主打按时间分类的 iOS 相册。照片按拍摄日期自动排成时间线，按天分组，比系统相册更直观、更简洁。支持未签名 IPA、源码包与网盘下载。">
 <style>
 :root{
@@ -179,14 +179,14 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
     <p class="lede">告别原生相册错综复杂的排列方式，用时间排序，简洁高效。<b>打开就是时间，往上滑就是过去。</b></p>
 
     <div class="meta">
-      <span>版本 2.38（Build 38）</span>
+      <span>版本 2.32（Build 32）</span>
       <span>iOS 26.0 及以上</span>
       <span>未签名 · 需自签</span>
     </div>
 
     <div class="cta" id="download">
       <a class="btn glass-blue btn-primary" id="dl-primary" rel="noopener"
-         href="./files/TimeAlbum-2.38-b38-unsigned.ipa" download="TimeAlbum-2.38-b38-unsigned.ipa">
+         href="./files/TimeAlbum-2.32-b32-unsigned.ipa" download="TimeAlbum-2.32-b32-unsigned.ipa">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>
         <span>下载 iOS 版</span>
       </a>
@@ -196,13 +196,13 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
         <span>网盘下载</span>
       </a>
       <a class="btn glass btn-ghost" id="dl-source" rel="noopener"
-         href="./files/TimeAlbum-2.38-b38-source.zip" download="TimeAlbum-2.38-b38-source.zip">下载源码包</a>
+         href="./files/TimeAlbum-2.32-b32-source.zip" download="TimeAlbum-2.32-b32-source.zip">下载源码包</a>
     </div>
     <p class="hint">未签名，需用 Sideloadly / AltStore / TrollStore 自签；网盘里的包与 GitHub 一致，提取码已写在链接里</p>
   </section>
 
   <h2 class="section-title" id="features">六个小地方，让它更像你的相册</h2>
-  <p class="section-sub">界面用苹果原生的液态玻璃材质，通透、有厚度；五屏各有主题色，背景光晕随页流动。</p>
+  <p class="section-sub">界面用苹果原生的液态玻璃材质，通透、有厚度；颜色只有一个系统蓝。</p>
 
   <section class="features">
 
@@ -292,52 +292,7 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
 
   <div class="block">
     <div class="card">
-      <div class="row"><span class="k">2.38 · Build 38</span><span class="v">2026-12-18 · 最新</span></div>
-      <ul class="notes">
-        <li><b>大图放大后不再误退出</b>：放大态平移看细节由照片手势接管，外层下拉退出手势锁定，往下推图不会再被预判成退出。</li>
-        <li><b>启动页换回原始图标、去掉白底卡</b>：花朵用素材原图，不再自绘变形；图标后方白色底卡移除，入场放慢、停留加长，能看清动画。</li>
-        <li><b>消掉启动中间灰块</b>：兜底底色与启动屏统一，不再闪出一块灰。</li>
-        <li><b>欢迎页光晕脉冲加强</b>：背景光斑和图标呼吸圈更明显，随分页主题色同步过渡。</li>
-        <li><b>操作提示气泡复核</b>：磨砂玻璃卡片、主题色描边、渐变胶囊按钮在真机上生效。</li>
-      </ul>
-    </div>
-    <div class="card">
-      <div class="row"><span class="k">2.37 · Build 37</span><span class="v">2026-12-18</span></div>
-      <ul class="notes">
-        <li><b>启动遮罩不再残留图标卡片</b>：整层（含图标、文字）一起淡出后再移除；底图没加载时兜底改成深色底加柔和品牌色光，不再露出死灰。</li>
-        <li><b>图标花瓣拆分入场</b>：10 片花瓣从四散位置错开飞入、弹簧合拢成完整花朵，入场节奏更大胆。</li>
-        <li><b>欢迎页五屏各配主题色</b>：蓝 / 青 / 粉 / 紫 / 绿，按钮、图标、指示点跟随切换，背景光晕随当前页主题色平滑过渡。</li>
-        <li><b>主界面与启动页模糊参数拆成两套</b>：半径、磨砂风格互不影响；设置分组补回圆角白卡底色，关模糊后不再和背景粘成一整块。</li>
-        <li><b>引导气泡重做</b>：液态玻璃浮起卡片加指向箭头、主题色描边和渐变按钮；App 图标花朵放大、减少四周留白。</li>
-      </ul>
-    </div>
-  </div>
-
-  <div class="block">
-    <div class="card">
-      <div class="row"><span class="k">2.36 · Build 36</span><span class="v">2026-12-15</span></div>
-      <ul class="notes">
-        <li><b>最近删除批量操作不再一张张确认</b>：全选后点「彻底删除」，原来是一张一个系统确认框，现在合成一次删除请求，一整批只弹一次；批量「还原」同样一次提交、一次刷新。</li>
-      </ul>
-    </div>
-  </div>
-
-  <div class="block">
-    <div class="card">
-      <div class="row"><span class="k">2.35 · Build 35</span><span class="v">2026-12-14</span></div>
-      <ul class="notes">
-        <li><b>欢迎页五屏重新打磨</b>：网格屏第一行缩略图不再和灵动岛压在一起，格子按屏高铺满；质感屏中间空着，加了一枚白色小贴纸；隐私屏锁背后的照片原来只铺到上半截，现在铺满整屏，锁落在正中。</li>
-        <li><b>背景那层死蓝换成了会流动的光</b>：三团柔焦色（系统蓝、偏青、淡紫）按各自周期缓慢漂移，不再是一圈一圈呼吸的静态光晕；减弱动态效果时自动静止。</li>
-        <li><b>最近删除大图不再「滑到一半」</b>：分页器从 TabView 换成横向 ScrollView + 整页吸附，图片异步到货或控件显隐时也不会停在两页各露一半的位置。</li>
-        <li><b>「还原」按钮位置对齐了</b>：之前胶囊视觉被透明命中层撑宽、整体往左偏了约 100pt，现在左右各 20pt 对称，点下去确实能把照片移出回收站。</li>
-        <li><b>按钮点不动的问题一并解决</b>：系统液态玻璃层会吞掉点击，改成「玻璃只画不接手势 + 最上层单独一层透明命中区」。</li>
-      </ul>
-    </div>
-  </div>
-
-  <div class="block">
-    <div class="card">
-      <div class="row"><span class="k">2.32 · Build 32</span><span class="v">2026-12-14</span></div>
+      <div class="row"><span class="k">2.32 · Build 32</span><span class="v">2026-12-14 · 最新</span></div>
       <ul class="notes">
         <li><b>最近删除整块重做</b>：大图改成和相册大图同一套——顶部返回 + 日期胶囊、底部缩略条，左右滑动一路看下去；左下删除、右下还原，静置 3.5 秒自动收起界面。每行「删除」前也加了「还原」，单张不用再进多选。</li>
         <li><b>修了个硬伤：最近删除的大图是纯黑一片</b>。没有照片、没有缩略条、标题还退回「最近删除」，原因是全屏弹层在数据数组还没写进去时就先建了视图，拿到的是空列表。改成带数据弹出后一切正常。</li>
@@ -378,14 +333,14 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
 
   <section class="files block">
     <div class="card">
-      <div class="row"><span class="k">安装包</span><span class="v"><code>TimeAlbum-2.38-b38-unsigned.ipa</code></span></div>
-      <div class="row"><span class="k">源码包</span><span class="v"><code>TimeAlbum-2.38-b38-source.zip</code></span></div>
+      <div class="row"><span class="k">安装包</span><span class="v"><code>TimeAlbum-2.32-b32-unsigned.ipa</code></span></div>
+      <div class="row"><span class="k">源码包</span><span class="v"><code>TimeAlbum-2.32-b32-source.zip</code></span></div>
       <div class="row"><span class="k">系统要求</span><span class="v">iOS 26.0 及以上</span></div>
       <div class="row"><span class="k">签名</span><span class="v">未签名，需自行签名后安装</span></div>
     </div>
     <div class="card">
       <div class="row"><span class="k">Bundle ID</span><span class="v"><code>com.example.TimeAlbum</code></span></div>
-      <div class="row"><span class="k">版本</span><span class="v"><code>2.38</code> · <code>CFBundleVersion 38</code></span></div>
+      <div class="row"><span class="k">版本</span><span class="v"><code>2.32</code> · <code>CFBundleVersion 32</code></span></div>
       <div class="row"><span class="k">技术栈</span><span class="v">SwiftUI + PhotoKit，纯本地</span></div>
       <div class="row"><span class="k">源码内容</span><span class="v">含 <code>TimeAlbum/</code> 与 <code>TimeAlbum.xcodeproj</code></span></div>
     </div>
@@ -395,7 +350,7 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
 
   <footer>
     <p class="who">相册 · TimeAlbum</p>
-    <p>2.38 (Build 38) · 本地处理，不上传</p>
+    <p>2.32 (Build 32) · 本地处理，不上传</p>
     <p>Made for iPhone · 适配深色模式</p>
   </footer>
 
