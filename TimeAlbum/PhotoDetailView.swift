@@ -309,7 +309,7 @@ struct PhotoDetailView: View {
                     Text("正在准备照片…").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 26).padding(.vertical, 18)
-                .liquidGlass(RoundedRectangle(cornerRadius: 16), interactive: false)
+                .liquidGlass(RoundedRectangle(cornerRadius: AppStyle.Radius.medium), interactive: false)
                 .transition(.opacity)
             }
         }
@@ -372,14 +372,14 @@ struct PhotoDetailView: View {
             .padding(20)
             .frame(maxWidth: 300)
             .background {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                RoundedRectangle(cornerRadius: AppStyle.Radius.large, style: .continuous)
                     .fill(Color(uiColor: .secondarySystemBackground))
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                RoundedRectangle(cornerRadius: AppStyle.Radius.large, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
             }
-            .shadow(color: .black.opacity(0.2), radius: 20, y: 10)
+            .shadow(color: .black.opacity(AppStyle.Shadow.overlayOpacity), radius: AppStyle.Shadow.overlayRadius, y: AppStyle.Shadow.overlayY)
         }
         .transition(.opacity)
         .zIndex(90)
@@ -875,7 +875,7 @@ struct PhotoInfoSheet: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 13)
                             .background(Color(uiColor: .secondarySystemGroupedBackground),
-                                        in: RoundedRectangle(cornerRadius: 14))
+                                        in: RoundedRectangle(cornerRadius: AppStyle.Radius.medium))
 
                         // 信息卡片
                         VStack(spacing: 0) {
@@ -928,7 +928,7 @@ struct PhotoInfoSheet: View {
                             }
                         }
                         .background(Color(uiColor: .secondarySystemGroupedBackground),
-                                    in: RoundedRectangle(cornerRadius: 14))
+                                    in: RoundedRectangle(cornerRadius: AppStyle.Radius.medium))
 
                         // 添加位置
                         Button {
@@ -953,7 +953,7 @@ struct PhotoInfoSheet: View {
                             .padding(.horizontal, 14)
                             .padding(.vertical, 13)
                             .background(Color(uiColor: .secondarySystemGroupedBackground),
-                                        in: RoundedRectangle(cornerRadius: 14))
+                                        in: RoundedRectangle(cornerRadius: AppStyle.Radius.medium))
                         }
                         .buttonStyle(.plain)
                     }
@@ -1124,8 +1124,8 @@ struct FilmThumb: View {
             else { Rectangle().fill(Color.secondary.opacity(0.15)) }
         }
         .frame(width: isCurrent ? 46 : 38, height: isCurrent ? 46 : 38)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8)
+        .clipShape(RoundedRectangle(cornerRadius: AppStyle.Radius.tag))
+        .overlay(RoundedRectangle(cornerRadius: AppStyle.Radius.tag)
             .stroke(isCurrent ? Color.accentColor : Color.clear, lineWidth: 2.5))
         .task(id: asset.localIdentifier) {
             let options = PHImageRequestOptions()
@@ -1285,10 +1285,9 @@ struct PhotoPagerView: UIViewControllerRepresentable {
 enum LargeImageCache {
     static let shared: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
-        // 一张 2200px 的大图解码后约 19MB。3 张 + 64MB 上限，
-        // 给「上一张 / 当前 / 下一张」留够余量，又不会把进程内存顶到被系统杀掉。
+        // 原图解码后偏大，给「上一张 / 当前 / 下一张」留够余量，又不顶到被杀。
         cache.countLimit = 3
-        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.totalCostLimit = 150 * 1024 * 1024
         return cache
     }()
 
@@ -1318,7 +1317,7 @@ enum LargeImageCache {
             options.deliveryMode = .opportunistic
             options.resizeMode = .fast
             PHImageManager.default().requestImage(
-                for: asset, targetSize: CGSize(width: 2200, height: 2200),
+                for: asset, targetSize: CGSize(width: 2600, height: 2600),
                 contentMode: .aspectFit, options: options
             ) { img, info in
                 guard let img else { return }
@@ -1874,20 +1873,19 @@ struct ZoomablePhotoView: View {
             if asset.mediaSubtypes.contains(.photoLive) {
                 loadLivePhoto(autoPlay: isCurrent)
             }
-            // 缓存里已经有高清版就直接用，省掉一次解码
-            if let cached = LargeImageCache.cached(asset.localIdentifier), cached.size.width >= 1200 {
+            // 缓存里已有原图级高清版就直接用；预热的 2600 档不算，当前页再取原图。
+            if let cached = LargeImageCache.cached(asset.localIdentifier),
+               max(cached.size.width, cached.size.height) >= 2800 {
                 image = cached
                 return
             }
             let options = PHImageRequestOptions()
             options.isNetworkAccessAllowed = true
             options.deliveryMode = .highQualityFormat
-            options.resizeMode = .fast
-            // 大图不必取原始全尺寸：iPhone 17 Pro 屏宽才 1206px，
-            // 2200px 已经能撑到放大 2 倍看细节，比 2600px 少 30% 解码内存。
-            let target = CGSize(width: 2200, height: 2200)
+            options.resizeMode = .none
+            // 直接取原图：长图/价目表这种细文字不被压窄，放大细看也清楚。
             PHImageManager.default().requestImage(
-                for: asset, targetSize: target,
+                for: asset, targetSize: PHImageManagerMaximumSize,
                 contentMode: .aspectFit, options: options
             ) { img, info in
                 guard let img else { return }

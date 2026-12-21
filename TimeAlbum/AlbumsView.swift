@@ -138,7 +138,7 @@ struct AlbumsView: View {
                                 Color.gray.opacity(0.2)
                             }
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .clipShape(RoundedRectangle(cornerRadius: AppStyle.Radius.medium))
 
                     // 智能相簿角标（收藏 / 视频 / 截屏…）
                     if album.id == photoManager.favoritesAlbum?.id {
@@ -465,7 +465,7 @@ struct AlbumDetailView: View {
                     .frame(height: 44)
                     .liquidGlass(Capsule(), interactive: true)
                     .overlay { Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6) }
-                    .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                    .shadow(color: .black.opacity(AppStyle.Shadow.raisedOpacity), radius: AppStyle.Shadow.raisedRadius, y: AppStyle.Shadow.raisedY)
             }
             .buttonStyle(.plain)
 
@@ -482,7 +482,7 @@ struct AlbumDetailView: View {
                     .frame(height: 44)
                     .liquidGlass(Capsule(), interactive: true)
                     .overlay { Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6) }
-                    .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                    .shadow(color: .black.opacity(AppStyle.Shadow.raisedOpacity), radius: AppStyle.Shadow.raisedRadius, y: AppStyle.Shadow.raisedY)
             }
             .buttonStyle(.plain)
         }
@@ -668,7 +668,7 @@ struct AlbumDetailView: View {
                     .frame(width: 44, height: 44)
                     .liquidGlass(Circle(), interactive: true)
                     .overlay { Circle().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6) }
-                    .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                    .shadow(color: .black.opacity(AppStyle.Shadow.raisedOpacity), radius: AppStyle.Shadow.raisedRadius, y: AppStyle.Shadow.raisedY)
             }
             .buttonStyle(.plain)
 
@@ -685,7 +685,7 @@ struct AlbumDetailView: View {
             .frame(height: 44)
             .liquidGlass(Capsule())
             .overlay { Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6) }
-            .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+            .shadow(color: .black.opacity(AppStyle.Shadow.raisedOpacity), radius: AppStyle.Shadow.raisedRadius, y: AppStyle.Shadow.raisedY)
 
             // 「完成」按钮已去掉：详情页本身就是 push 进来的，左滑 / 左上角返回即可
             Spacer(minLength: 0)
@@ -807,7 +807,7 @@ struct AlbumDetailView: View {
             }
             .simultaneousGesture(selectionDragGesture(for: asset))
             .matchedTransitionSource(id: asset.localIdentifier, in: albumNamespace) { source in
-                source.clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                source.clipShape(RoundedRectangle(cornerRadius: AppStyle.Radius.tag, style: .continuous))
             }
     }
 
@@ -954,7 +954,7 @@ struct AddToAlbumSheet: View {
                         .padding(.horizontal, 18)
                         .frame(height: 60)
                         .background(
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            RoundedRectangle(cornerRadius: AppStyle.Radius.large, style: .continuous)
                                 .fill(Color(.secondarySystemGroupedBackground))
                         )
                     }
@@ -974,7 +974,7 @@ struct AddToAlbumSheet: View {
                                 .padding(.horizontal, 18).padding(.vertical, 22)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                    RoundedRectangle(cornerRadius: AppStyle.Radius.large, style: .continuous)
                                         .fill(Color(.secondarySystemGroupedBackground))
                                 )
                         } else {
@@ -997,7 +997,7 @@ struct AddToAlbumSheet: View {
                                 }
                             }
                             .background(
-                                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                RoundedRectangle(cornerRadius: AppStyle.Radius.large, style: .continuous)
                                     .fill(Color(.secondarySystemGroupedBackground))
                             )
                         }
@@ -1141,7 +1141,7 @@ private struct AlbumPickRow: View {
                     }
                 }
                 .frame(width: 60, height: 60)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: AppStyle.Radius.small, style: .continuous))
 
                 if album.estimatedAssetCount > 0 {
                     Text("\(album.estimatedAssetCount)")

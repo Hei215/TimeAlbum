@@ -572,17 +572,11 @@ actor SizeGate {
 
 enum TAKeys {
     static let theme = "ta.theme"                 // 0 跟随系统 1 浅色 2 深色
-    static let splashSource = "ta.splashSource"   // 0 第一张照片 1 自定义图片
-    static let splashAssetID = "ta.splashAssetID" // 自定义启动页图片的 localIdentifier
-    static let blurRadius = "ta.blurRadius"       // 启动页模糊半径（点）
-    static let blurStyle = "ta.blurStyle"         // 0 纯模糊 1 磨砂白 2 磨砂暗
     static let mainBlurRadius = "ta.mainBlurRadius" // 主界面模糊半径（点），与启动页独立
     static let mainBlurStyle = "ta.mainBlurStyle"   // 主界面磨砂风格，与启动页独立
-    static let splashEnabled = "ta.splashEnabled" // 启动遮罩开关
     static let mainBlur = "ta.mainBlur"           // 主界面模糊背景开关
     static let mainSource = "ta.mainSource"       // 主界面背景来源 0 最近一张 1 自定义
     static let mainAssetID = "ta.mainAssetID"     // 主界面自定义背景的 localIdentifier
-    static let iconAnim = "ta.iconAnim"           // 启动页图标动画
     static let columns = "ta.columns"             // 网格列数
     static let showDuration = "ta.showDuration"   // 视频时长角标
     static let indexBar = "ta.indexBar"           // 0 自动 1 总是 2 关闭
@@ -670,7 +664,6 @@ final class AlbumPrefs: ObservableObject {
 // 于是「选了图但背景不变」。自定义图统一落盘成 PNG，App 直接读文件，不依赖 PhotoKit。
 
 enum TAFiles {
-    static let splashCustomName = "splash-custom.png"
     static let mainCustomName = "main-custom.png"
 
     static func url(_ name: String) -> URL? {

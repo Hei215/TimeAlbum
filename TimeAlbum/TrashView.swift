@@ -241,7 +241,7 @@ struct TrashView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .liquidGlass(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .liquidGlass(RoundedRectangle(cornerRadius: AppStyle.Radius.large, style: .continuous))
         .padding(.bottom, 4)
     }
 
@@ -254,7 +254,7 @@ struct TrashView: View {
         return HStack(spacing: 12) {
             TrashThumbView(asset: item.asset)
                 .frame(width: 58, height: 58)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: AppStyle.Radius.small, style: .continuous))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.asset.mediaType == .video ? "视频" : "照片")
@@ -317,14 +317,14 @@ struct TrashView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 9)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: AppStyle.Radius.medium, style: .continuous)
                 .fill(isSelected ? Color.accentColor.opacity(0.10) : Color.secondary.opacity(0.07))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: AppStyle.Radius.medium, style: .continuous)
                 .strokeBorder(isSelected ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.05), lineWidth: 1)
         )
-        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: AppStyle.Radius.medium, style: .continuous))
         .onTapGesture {
             if selectMode {
                 toggleSelection(item)
@@ -404,7 +404,7 @@ struct TrashView: View {
                 .padding(4)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
 
-            RoundedRectangle(cornerRadius: 3)
+            RoundedRectangle(cornerRadius: AppStyle.Radius.tag)
                 .stroke(isSelected ? Color.blue : Color.clear, lineWidth: 3)
 
             if selectMode {
@@ -419,7 +419,7 @@ struct TrashView: View {
         .frame(width: size, height: size)
         .contentShape(Rectangle())
         .matchedTransitionSource(id: item.id, in: viewerNamespace) { source in
-            source.clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+            source.clipShape(RoundedRectangle(cornerRadius: AppStyle.Radius.tag, style: .continuous))
         }
         .onTapGesture {
             if selectMode { toggleSelection(item) } else { openViewer(item) }
@@ -790,9 +790,9 @@ struct TrashViewer: View {
                         ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
                             TrashThumbView(asset: item.asset)
                                 .frame(width: 54, height: 54)
-                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                .clipShape(RoundedRectangle(cornerRadius: AppStyle.Radius.tag, style: .continuous))
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    RoundedRectangle(cornerRadius: AppStyle.Radius.tag, style: .continuous)
                                         .strokeBorder(i == index ? Color.white : Color.white.opacity(0.12),
                                                       lineWidth: i == index ? 2 : 1)
                                 )

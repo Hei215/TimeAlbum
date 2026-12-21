@@ -120,7 +120,7 @@ struct SettingsView: View {
                                             .resizable()
                                             .scaledToFill()
                                             .frame(width: 34, height: 34)
-                                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                                            .clipShape(RoundedRectangle(cornerRadius: AppStyle.Radius.tag))
                                     } else {
                                         Text("未选择").foregroundStyle(.secondary)
                                     }
@@ -201,9 +201,9 @@ struct SettingsView: View {
                             .resizable()
                             .scaledToFill()
                             .frame(width: 64, height: 64)
-                            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: AppStyle.Radius.medium, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                RoundedRectangle(cornerRadius: AppStyle.Radius.medium, style: .continuous)
                                     .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
                             )
 
@@ -318,7 +318,7 @@ struct SettingsView: View {
             .foregroundStyle(.white)
             .frame(width: 28, height: 28)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: AppStyle.Radius.tag, style: .continuous)
                     .fill(tint.gradient)
             )
     }
@@ -466,14 +466,14 @@ struct SupportSheet: View {
                         .frame(maxWidth: 280)
                         .padding(12)
                         .background(
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            RoundedRectangle(cornerRadius: AppStyle.Radius.large, style: .continuous)
                                 .fill(Color(.secondarySystemGroupedBackground))
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            RoundedRectangle(cornerRadius: AppStyle.Radius.large, style: .continuous)
                                 .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
                         )
-                        .shadow(color: .black.opacity(0.08), radius: 16, y: 6)
+                        .shadow(color: .black.opacity(AppStyle.Shadow.overlayOpacity), radius: AppStyle.Shadow.overlayRadius, y: AppStyle.Shadow.overlayY)
 
                     Text("支付宝「扫一扫」扫码，或长按图片识别")
                         .font(.system(size: 13))
@@ -698,8 +698,8 @@ struct UpdateCheckSheet: View {
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 44)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(Color.primary.opacity(0.07))
+                                    RoundedRectangle(cornerRadius: AppStyle.Radius.small, style: .continuous)
+                                        .fill(Color.primary.opacity(0.06))
                                 )
                         }
                         .buttonStyle(PressDimStyle())
@@ -756,8 +756,8 @@ struct UpdateCheckSheet: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.primary.opacity(0.05))
+            RoundedRectangle(cornerRadius: AppStyle.Radius.small, style: .continuous)
+                .fill(Color.primary.opacity(0.06))
         )
     }
 
@@ -811,14 +811,14 @@ struct UpdateCheckSheet: View {
             .frame(height: 48)
             .background {
                 if filled {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppStyle.Radius.medium, style: .continuous)
                         .fill(Color.accentColor)
                 } else {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppStyle.Radius.medium, style: .continuous)
                         .fill(Color.primary.opacity(0.06))
                 }
             }
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: AppStyle.Radius.medium, style: .continuous))
         }
         .buttonStyle(PressDimStyle())
     }
@@ -850,7 +850,7 @@ struct RowPressButtonStyle: ButtonStyle {
         configuration.label
             .contentShape(Rectangle())
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: AppStyle.Radius.small, style: .continuous)
                     .fill(Color.primary.opacity(configuration.isPressed ? 0.08 : 0))
                     .padding(.horizontal, -12)
                     .padding(.vertical, -9)
@@ -903,7 +903,7 @@ struct TASegmented<Value: Hashable>: View {
                         .frame(height: 30)
                         .background {
                             if selected {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                RoundedRectangle(cornerRadius: AppStyle.Radius.tag, style: .continuous)
                                     .fill(Color(uiColor: .secondarySystemGroupedBackground))
                                     .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
                                     .matchedGeometryEffect(id: "seg", in: ns)
@@ -916,10 +916,10 @@ struct TASegmented<Value: Hashable>: View {
         }
         .padding(2)
         .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.primary.opacity(0.07))
+            RoundedRectangle(cornerRadius: AppStyle.Radius.small, style: .continuous)
+                .fill(Color.primary.opacity(0.06))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppStyle.Radius.small, style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
                 )
         )

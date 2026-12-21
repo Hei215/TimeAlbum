@@ -86,7 +86,7 @@ struct PhotoEditorView: View {
                     Text("正在保存…").font(.footnote).foregroundStyle(.white.opacity(0.85))
                 }
                 .padding(24)
-                .liquidGlass(RoundedRectangle(cornerRadius: 18))
+                .liquidGlass(RoundedRectangle(cornerRadius: AppStyle.Radius.medium))
             }
         }
         .task { loadPreview() }
@@ -270,9 +270,9 @@ struct PhotoEditorView: View {
                                         .frame(width: 54, height: 54)
                                 }
                             }
-                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .clipShape(RoundedRectangle(cornerRadius: AppStyle.Radius.tag))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 7)
+                                RoundedRectangle(cornerRadius: AppStyle.Radius.tag)
                                     .stroke(filterIndex == i ? Color.yellow : .clear, lineWidth: 2)
                             )
                             Text(filterNames[i])

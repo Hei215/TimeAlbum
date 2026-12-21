@@ -171,9 +171,9 @@ struct WelcomeView: View {
                 .padding(.horizontal, 18)
                 .padding(.vertical, 15)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: AppStyle.Radius.large, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppStyle.Radius.large, style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8)
                 }
                 .padding(.horizontal, 24)
@@ -297,236 +297,26 @@ struct WelcomeView: View {
     }
 }
 
-// MARK: - 会动的图标（关键帧 · 只播一遍）
 
-private struct GlyphPose {
-    var scale: CGFloat = 1
-    var rotation: Double = 0
-    var opacity: Double = 1
-    var offsetY: CGFloat = 0
-}
-
-private struct GlyphBase: View {
-    let symbol: String
-    let accent: Color
-    var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 104, weight: .regular))
-            .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(
-                LinearGradient(colors: [accent, accent.opacity(0.6)],
-                               startPoint: .top, endPoint: .bottom)
-            )
-    }
-}
-
-/// 星光：从外面缩着飞进来，闪开落位
-private struct SparkleGlyph: View {
-    let symbol: String
-    let accent: Color
-    let active: Bool
-    @State private var trigger = 0
-
-    var body: some View {
-        GlyphBase(symbol: symbol, accent: accent)
-            .keyframeAnimator(initialValue: GlyphPose(scale: 0.5, rotation: -28, opacity: 0, offsetY: 16),
-                              trigger: trigger) { view, pose in
-                view
-                    .scaleEffect(pose.scale)
-                    .rotationEffect(.degrees(pose.rotation))
-                    .opacity(pose.opacity)
-                    .offset(y: pose.offsetY)
-            } keyframes: { _ in
-                KeyframeTrack(\.opacity) {
-                    LinearKeyframe(1.0, duration: 0.18)
-                }
-                KeyframeTrack(\.scale) {
-                    SpringKeyframe(1.14, duration: 0.30, spring: .bouncy)
-                    SpringKeyframe(1.00, duration: 0.34, spring: .smooth)
-                }
-                KeyframeTrack(\.rotation) {
-                    CubicKeyframe(6, duration: 0.26)
-                    CubicKeyframe(0, duration: 0.32)
-                }
-                KeyframeTrack(\.offsetY) {
-                    CubicKeyframe(0, duration: 0.40)
-                }
-            }
-            .onAppear { if active { trigger = 1 } }
-            .onChange(of: active) { _, on in if on, trigger == 0 { trigger = 1 } }
-    }
-}
-
-/// 收藏：实心的心，跳一下
-private struct HeartGlyph: View {
-    let symbol: String
-    let accent: Color
-    let active: Bool
-    @State private var trigger = 0
-
-    var body: some View {
-        GlyphBase(symbol: symbol, accent: accent)
-            .keyframeAnimator(initialValue: GlyphPose(opacity: 0), trigger: trigger) { view, pose in
-                view
-                    .scaleEffect(pose.scale)
-                    .opacity(pose.opacity)
-            } keyframes: { _ in
-                KeyframeTrack(\.opacity) {
-                    LinearKeyframe(1.0, duration: 0.16)
-                }
-                KeyframeTrack(\.scale) {
-                    SpringKeyframe(1.18, duration: 0.20, spring: .bouncy)
-                    SpringKeyframe(0.96, duration: 0.16, spring: .smooth)
-                    SpringKeyframe(1.06, duration: 0.14, spring: .smooth)
-                    SpringKeyframe(1.00, duration: 0.22, spring: .smooth)
-                }
-            }
-            .onAppear { if active { trigger = 1 } }
-            .onChange(of: active) { _, on in if on, trigger == 0 { trigger = 1 } }
-    }
-}
-
-/// 玻璃质感：拧 90° 转正，像一块玻璃落位
-private struct SpinGlyph: View {
-    let symbol: String
-    let accent: Color
-    let active: Bool
-    @State private var trigger = 0
-
-    var body: some View {
-        GlyphBase(symbol: symbol, accent: accent)
-            .keyframeAnimator(initialValue: GlyphPose(scale: 0.82, rotation: -30, opacity: 0),
-                              trigger: trigger) { view, pose in
-                view
-                    .scaleEffect(pose.scale)
-                    .rotationEffect(.degrees(pose.rotation))
-                    .opacity(pose.opacity)
-            } keyframes: { _ in
-                KeyframeTrack(\.opacity) {
-                    LinearKeyframe(1.0, duration: 0.24)
-                }
-                KeyframeTrack(\.rotation) {
-                    SpringKeyframe(90, duration: 0.85, spring: .smooth)
-                }
-                KeyframeTrack(\.scale) {
-                    CubicKeyframe(1.06, duration: 0.42)
-                    CubicKeyframe(1.00, duration: 0.43)
-                }
-            }
-            .onAppear { if active { trigger = 1 } }
-            .onChange(of: active) { _, on in if on, trigger == 0 { trigger = 1 } }
-    }
-}
-
-/// 九宫格：九块方块按顺序一块块落下，落完就静止
-private struct GridGlyph: View {
-    let accent: Color
-    let active: Bool
-
-    @State private var shown = false
-
-    private let side: CGFloat = 104
-
-    var body: some View {
-        let unit = side / 3
-        let cell = unit * 0.74
-        let gap = unit * 0.26
-
-        VStack(spacing: gap) {
-            ForEach(0..<3, id: \.self) { row in
-                HStack(spacing: gap) {
-                    ForEach(0..<3, id: \.self) { col in
-                        RoundedRectangle(cornerRadius: cell * 0.26, style: .continuous)
-                            .fill(
-                                LinearGradient(colors: [accent, accent.opacity(0.55)],
-                                               startPoint: .top, endPoint: .bottom)
-                            )
-                            .frame(width: cell, height: cell)
-                            .scaleEffect(shown ? 1 : 0.45)
-                            .opacity(shown ? 1 : 0)
-                            .animation(
-                                .spring(response: 0.42, dampingFraction: 0.64)
-                                    .delay(0.12 + Double(row * 3 + col) * 0.055),
-                                value: shown
-                            )
-                    }
-                }
-            }
-        }
-        .frame(width: side, height: side)
-        .onAppear {
-            if active { shown = true }
-        }
-        .onChange(of: active) { _, on in
-            if on, !shown { shown = true }
-        }
-    }
-}
-
-/// 锁：打开着出现 → 咔嗒扣上 → 轻微回弹 → 停住（不循环）
-private struct LockGlyph: View {
-    let accent: Color
-    let active: Bool
-
-    @State private var closed = false
-    @State private var squeeze: CGFloat = 1
-    @State private var visible = false
-    @State private var started = false
-
-    var body: some View {
-        Image(systemName: closed ? "lock.fill" : "lock.open.fill")
-            .font(.system(size: 104, weight: .regular))
-            .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(
-                LinearGradient(colors: [accent, accent.opacity(0.6)],
-                               startPoint: .top, endPoint: .bottom)
-            )
-            .contentTransition(.symbolEffect(.replace))
-            .scaleEffect(x: squeeze, y: 1)
-            .opacity(visible ? 1 : 0)
-            .task(id: active) {
-                guard active, !started else { return }
-                started = true
-                withAnimation(.easeOut(duration: 0.25)) { visible = true }
-                try? await Task.sleep(nanoseconds: 650_000_000)
-                guard !Task.isCancelled else { return }
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.62)) {
-                    closed = true
-                    squeeze = 1.07
-                }
-                try? await Task.sleep(nanoseconds: 260_000_000)
-                guard !Task.isCancelled else { return }
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.78)) { squeeze = 1.0 }
-            }
-    }
-}
 // MARK: - 背景：缓慢流动的光
 
-/// 几团柔焦色块按不同周期漂移，像一束光在背景里慢慢走。
-/// 只用一个蓝做主色，另外两团是偏青和偏紫的低饱和，深色模式下也不会发灰。
+/// 几团柔焦色块静态铺在背景里；不做漂移、不做呼吸，位置固定。
 private struct AuroraGlow: View {
     let accent: Color
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 15.0,
-                                paused: UIAccessibility.isReduceMotionEnabled)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            GeometryReader { geo in
-                let w = max(geo.size.width, 1)
-                let h = max(geo.size.height, 1)
-                ZStack {
-                    blob(accent.opacity(0.50), size: w * 1.05)
-                        .offset(x: sin(t * 2.0) * w * 0.30 - w * 0.06,
-                                y: cos(t * 1.6) * h * 0.20 - h * 0.20)
-                    blob(accent.opacity(0.34), size: w * 0.92)
-                        .offset(x: cos(t * 1.7) * w * 0.32 + w * 0.12,
-                                y: sin(t * 1.4) * h * 0.22 + h * 0.03)
-                    blob(accent.opacity(0.24), size: w * 0.80)
-                        .offset(x: sin(t * 1.3 + 1.2) * w * 0.28,
-                                y: cos(t * 1.1) * h * 0.24 + h * 0.24)
-                }
-                .frame(width: w, height: h)
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            let h = max(geo.size.height, 1)
+            ZStack {
+                blob(accent.opacity(0.50), size: w * 1.05)
+                    .offset(x: -w * 0.06, y: -h * 0.20)
+                blob(accent.opacity(0.34), size: w * 0.92)
+                    .offset(x: w * 0.12, y: h * 0.03)
+                blob(accent.opacity(0.24), size: w * 0.80)
+                    .offset(x: -w * 0.08, y: h * 0.24)
             }
+            .frame(width: w, height: h)
         }
         .allowsHitTesting(false)
     }
@@ -539,39 +329,6 @@ private struct AuroraGlow: View {
     }
 }
 
-// MARK: - 背景：一层很淡的脉冲光晕（已换成 AuroraGlow，保留备用）
-
-/// 三圈系统蓝，向外缓慢扩张再收回，像呼吸；没有彩色、没有旋转，深色下也不会发灰。
-private struct PulseHalo: View {
-    let accent: Color
-    @State private var pulse = false
-
-    var body: some View {
-        ZStack {
-            ForEach(0..<3, id: \.self) { i in
-                Circle()
-                    .fill(accent.opacity(0.15 - Double(i) * 0.035))
-                    .frame(width: 300 + CGFloat(i) * 130,
-                           height: 300 + CGFloat(i) * 130)
-                    .blur(radius: 64 + CGFloat(i) * 20)
-                    .scaleEffect(pulse ? 1.0 + CGFloat(i) * 0.05 : 0.86 + CGFloat(i) * 0.03)
-                    .opacity(pulse ? 1 : 0.5)
-                    .animation(
-                        .easeInOut(duration: 3.6 + Double(i) * 0.6)
-                            .repeatForever(autoreverses: true),
-                        value: pulse
-                    )
-            }
-        }
-        .offset(y: -110)
-        .allowsHitTesting(false)
-        .onAppear {
-            guard !UIAccessibility.isReduceMotionEnabled else { return }
-            pulse = true
-        }
-    }
-}
-
 // MARK: - 第一屏：一部手机，把「堆成一团」整理成带日期的时间线
 
 /// 真机外形（机身 + 灵动岛 + 侧键），屏幕里 12 块色块：
@@ -580,9 +337,6 @@ private struct PulseHalo: View {
 private struct PhoneTimelineGlyph: View {
     let accent: Color
     let active: Bool
-
-    @State private var organized = false
-    @State private var started = false
 
     private let phone = CGSize(width: 138, height: 274)
     private let screenInset: CGFloat = 5
@@ -604,10 +358,6 @@ private struct PhoneTimelineGlyph: View {
             sideButtons
         }
         .frame(width: phone.width, height: phone.height)
-        .onAppear { start() }
-        .onChange(of: active) { _, on in
-            if on { start() } else { organized = false; started = false }
-        }
     }
 
     // MARK: 机身
@@ -624,30 +374,21 @@ private struct PhoneTimelineGlyph: View {
                 RoundedRectangle(cornerRadius: 42, style: .continuous)
                     .strokeBorder(Color.white.opacity(0.6), lineWidth: 0.8)
             }
-            .shadow(color: .black.opacity(0.16), radius: 16, y: 10)
+            .shadow(color: .black.opacity(AppStyle.Shadow.overlayOpacity), radius: AppStyle.Shadow.overlayRadius, y: AppStyle.Shadow.overlayY)
     }
 
     private var screenContent: some View {
         ZStack(alignment: .topLeading) {
             ForEach(0..<count, id: \.self) { index in
-                RoundedRectangle(cornerRadius: organized ? 8 : 5, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(fill(index))
                     .frame(width: cell, height: cell)
-                    .rotationEffect(.degrees(organized ? 0 : Double((index % 5) - 2) * 5))
-                    .position(organized ? tidyPoint(index) : pilePoint(index))
-                    .animation(
-                        .spring(response: 0.52, dampingFraction: 0.78)
-                            .delay(Double(index) * 0.022),
-                        value: organized
-                    )
+                    .position(tidyPoint(index))
             }
 
             ForEach(0..<2, id: \.self) { group in
                 dateLabel(group)
                     .position(x: 44, y: headerY(group))
-                    .opacity(organized ? 1 : 0)
-                    .animation(.easeOut(duration: 0.3).delay(0.52 + Double(group) * 0.06),
-                               value: organized)
             }
         }
         .frame(width: screen.width, height: screen.height)
@@ -700,19 +441,6 @@ private struct PhoneTimelineGlyph: View {
 
     // MARK: 动画
 
-    private func start() {
-        guard active, !started else { return }
-        started = true
-        organized = false
-        if UIAccessibility.isReduceMotionEnabled {
-            organized = true
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
-            organized = true
-        }
-    }
-
     // MARK: 坐标
 
     private var gridWidth: CGFloat { 3 * cell + 2 * gap }
@@ -733,13 +461,6 @@ private struct PhoneTimelineGlyph: View {
         return CGPoint(x: x0 + col * (cell + gap) + cell / 2, y: rowY(Int(row)))
     }
 
-    /// 密态：全叠在屏幕中间一团，按序错开一点点，看着就是「没整理过」
-    private func pilePoint(_ index: Int) -> CGPoint {
-        let dx = CGFloat((index % 4) - 2) * 6.5
-        let dy = CGFloat((index / 4) - 1) * 7.5
-        return CGPoint(x: screen.width / 2 + dx, y: screen.height / 2 + dy)
-    }
-
     private func fill(_ index: Int) -> LinearGradient {
         let tones: [Double] = [0.60, 0.40, 0.28, 0.50, 0.20]
         let base = tones[index % tones.count]
@@ -752,10 +473,9 @@ private struct PhoneTimelineGlyph: View {
 
 // MARK: - 第二到第五屏：同样是「一部手机 + 屏幕里演一件事」
 
-/// 手机上方的两层脉冲光晕：比背景那圈小、贴着机身，翻到这一屏才开始呼吸。
+/// 手机上方的两层静态光晕：比背景那圈小、贴着机身，位置固定不呼吸。
 private struct GlyphHalo: View {
     let accent: Color
-    @State private var pulse = false
 
     var body: some View {
         ZStack {
@@ -764,19 +484,10 @@ private struct GlyphHalo: View {
                     .fill(accent.opacity([0.26, 0.15, 0.08][i]))
                     .frame(width: 196 + CGFloat(i) * 84, height: 196 + CGFloat(i) * 84)
                     .blur(radius: 34 + CGFloat(i) * 18)
-                    .scaleEffect(pulse ? 1.0 + CGFloat(i) * 0.06 : 0.84 + CGFloat(i) * 0.03)
-                    .animation(
-                        .easeInOut(duration: 2.8 + Double(i) * 0.8)
-                            .repeatForever(autoreverses: true),
-                        value: pulse
-                    )
+                    .scaleEffect(0.84 + CGFloat(i) * 0.03)
             }
         }
         .allowsHitTesting(false)
-        .onAppear {
-            guard !UIAccessibility.isReduceMotionEnabled else { return }
-            pulse = true
-        }
     }
 }
 
@@ -803,7 +514,7 @@ private struct PhoneShell<Screen: View>: View {
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.6), lineWidth: 0.8)
                 }
-                .shadow(color: .black.opacity(0.16), radius: 16, y: 10)
+                .shadow(color: .black.opacity(AppStyle.Shadow.overlayOpacity), radius: AppStyle.Shadow.overlayRadius, y: AppStyle.Shadow.overlayY)
 
             screen(screenSize)
                 .frame(width: screenSize.width, height: screenSize.height)
@@ -841,9 +552,6 @@ private struct PhoneGridGlyph: View {
     let accent: Color
     let active: Bool
 
-    @State private var shown = false
-    @State private var selected = false
-
     var body: some View {
         PhoneShell { size in
             let side = (size.width - 16 - 4) / 3
@@ -852,25 +560,21 @@ private struct PhoneGridGlyph: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3),
                       spacing: 2) {
                 ForEach(0..<(rows * 3), id: \.self) { i in
-                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppStyle.Radius.tag, style: .continuous)
                         .fill(tone(i))
                         .frame(height: side)
                         .overlay {
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .strokeBorder(selected && (6..<9).contains(i) ? accent : .clear, lineWidth: 2)
+                            RoundedRectangle(cornerRadius: AppStyle.Radius.tag, style: .continuous)
+                                .strokeBorder((6..<9).contains(i) ? accent : .clear, lineWidth: 2)
                         }
                         .overlay(alignment: .topTrailing) {
-                            if selected && (6..<9).contains(i) {
+                            if (6..<9).contains(i) {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.system(size: 8, weight: .bold))
                                     .foregroundStyle(.white, accent)
                                     .padding(2)
                             }
                         }
-                        .scaleEffect(shown ? 1 : 0.7)
-                        .opacity(shown ? 1 : 0)
-                        .animation(.spring(response: 0.45, dampingFraction: 0.74)
-                                    .delay(Double(i) * 0.03), value: shown)
                 }
             }
             // 顶部留出动灵岛的位置，否则第一行格子和灵动岛压在一起
@@ -878,10 +582,6 @@ private struct PhoneGridGlyph: View {
             .padding(.top, 28)
             .padding(.bottom, 8)
             .frame(width: size.width, height: size.height, alignment: .top)
-        }
-        .onAppear { start() }
-        .onChange(of: active) { _, on in
-            if on { start() } else { reset() }
         }
     }
 
@@ -891,34 +591,12 @@ private struct PhoneGridGlyph: View {
         return LinearGradient(colors: [accent.opacity(base), accent.opacity(base * 0.45)],
                               startPoint: .topLeading, endPoint: .bottomTrailing)
     }
-
-    private func start() {
-        guard active, !shown else { return }
-        shown = false
-        selected = false
-        if UIAccessibility.isReduceMotionEnabled {
-            shown = true
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) { shown = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.15) {
-            withAnimation(.easeOut(duration: 0.24)) { selected = true }
-        }
-    }
-
-    private func reset() {
-        shown = false
-        selected = false
-    }
 }
 
 /// 第三屏：相簿卡片浮上来，收藏那颗心填满
 private struct PhoneAlbumGlyph: View {
     let accent: Color
     let active: Bool
-
-    @State private var entered = false
-    @State private var liked = false
 
     var body: some View {
         PhoneShell { size in
@@ -930,10 +608,6 @@ private struct PhoneAlbumGlyph: View {
             }
             .padding(.horizontal, 8)
             .frame(width: size.width, height: size.height, alignment: .top)
-        }
-        .onAppear { start() }
-        .onChange(of: active) { _, on in
-            if on { start() } else { reset() }
         }
     }
 
@@ -950,22 +624,16 @@ private struct PhoneAlbumGlyph: View {
             }
             Spacer(minLength: 0)
             if index == 0 {
-                Image(systemName: liked ? "heart.fill" : "heart")
+                Image(systemName: "heart.fill")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(accent)
-                    .scaleEffect(liked ? 1.18 : 1)
-                    .animation(.spring(response: 0.3, dampingFraction: 0.52), value: liked)
             }
         }
         .padding(6)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: AppStyle.Radius.small, style: .continuous)
                 .fill(Color(.secondarySystemBackground))
         )
-        .offset(y: entered ? 0 : 16)
-        .opacity(entered ? 1 : 0)
-        .animation(.spring(response: 0.5, dampingFraction: 0.82)
-                    .delay(0.05 + Double(index) * 0.1), value: entered)
     }
 
     private func mosaic(_ index: Int) -> some View {
@@ -979,27 +647,9 @@ private struct PhoneAlbumGlyph: View {
     private func tile(_ index: Int, _ i: Int) -> some View {
         let tones: [Double] = [0.55, 0.28, 0.42, 0.34]
         let base = tones[(index * 4 + i) % tones.count]
-        return RoundedRectangle(cornerRadius: 2, style: .continuous)
+        return RoundedRectangle(cornerRadius: AppStyle.Radius.tag, style: .continuous)
             .fill(LinearGradient(colors: [accent.opacity(base), accent.opacity(base * 0.5)],
                                  startPoint: .top, endPoint: .bottom))
-    }
-
-    private func start() {
-        guard active, !entered else { return }
-        entered = false
-        liked = false
-        if UIAccessibility.isReduceMotionEnabled {
-            entered = true
-            liked = true
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { entered = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.05) { liked = true }
-    }
-
-    private func reset() {
-        entered = false
-        liked = false
     }
 }
 
@@ -1007,9 +657,6 @@ private struct PhoneAlbumGlyph: View {
 private struct PhoneGlassGlyph: View {
     let accent: Color
     let active: Bool
-
-    @State private var barIn = false
-    @State private var knob = false
 
     var body: some View {
         PhoneShell { size in
@@ -1039,19 +686,16 @@ private struct PhoneGlassGlyph: View {
 
                 // 屏幕中间空着太空，贴一枚小贴纸（白底 + 蓝色小心）
                 ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppStyle.Radius.small, style: .continuous)
                         .fill(Color.white.opacity(0.94))
                         .frame(width: 40, height: 40)
-                        .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
+                        .shadow(color: .black.opacity(AppStyle.Shadow.overlayOpacity), radius: AppStyle.Shadow.overlayRadius, y: AppStyle.Shadow.overlayY)
                     Image(systemName: "heart.fill")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(accent)
                 }
                 .rotationEffect(.degrees(-8))
                 .offset(x: 2, y: -6)
-                .scaleEffect(barIn ? 1 : 0.82)
-                .opacity(barIn ? 1 : 0)
-                .animation(.spring(response: 0.5, dampingFraction: 0.72).delay(0.1), value: barIn)
 
                 VStack(spacing: 6) {
                     Spacer(minLength: 0)
@@ -1066,9 +710,6 @@ private struct PhoneGlassGlyph: View {
                     .padding(.horizontal, 16)
                     .frame(height: 26)
                     .liquidGlass(Capsule(), tint: Color.white.opacity(0.20), interactive: false)
-                    .offset(y: barIn ? 0 : 26)
-                    .opacity(barIn ? 1 : 0)
-                    .animation(.spring(response: 0.55, dampingFraction: 0.8), value: barIn)
 
                     HStack(spacing: 5) {
                         Image(systemName: "drop.fill").font(.system(size: 6)).foregroundStyle(.primary.opacity(0.45))
@@ -1079,8 +720,7 @@ private struct PhoneGlassGlyph: View {
                                 Circle()
                                     .fill(.primary.opacity(0.6))
                                     .frame(width: 7, height: 7)
-                                    .offset(x: knob ? 55 : 0)
-                                    .animation(.easeInOut(duration: 0.85), value: knob)
+                                    .offset(x: 55)
                             }
                         Image(systemName: "drop.fill").font(.system(size: 6)).foregroundStyle(.primary.opacity(0.45))
                     }
@@ -1088,35 +728,11 @@ private struct PhoneGlassGlyph: View {
                     .padding(.horizontal, 9)
                     .frame(height: 18)
                     .liquidGlass(Capsule(), tint: Color.white.opacity(0.20), interactive: false)
-                    .opacity(barIn ? 1 : 0)
-                    .animation(.easeOut(duration: 0.4).delay(0.18), value: barIn)
                     .padding(.bottom, 14)
                 }
             }
             .frame(width: size.width, height: size.height)
         }
-        .onAppear { start() }
-        .onChange(of: active) { _, on in
-            if on { start() } else { reset() }
-        }
-    }
-
-    private func start() {
-        guard active, !barIn else { return }
-        barIn = false
-        knob = false
-        if UIAccessibility.isReduceMotionEnabled {
-            barIn = true
-            knob = true
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { barIn = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { knob = true }
-    }
-
-    private func reset() {
-        barIn = false
-        knob = false
     }
 }
 
@@ -1124,8 +740,6 @@ private struct PhoneGlassGlyph: View {
 private struct PhoneLockGlyph: View {
     let accent: Color
     let active: Bool
-
-    @State private var locked = false
 
     var body: some View {
         PhoneShell { size in
@@ -1137,7 +751,7 @@ private struct PhoneLockGlyph: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 3),
                           spacing: 2) {
                     ForEach(0..<(rows * 3), id: \.self) { i in
-                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        RoundedRectangle(cornerRadius: AppStyle.Radius.tag, style: .continuous)
                             .fill(accent.opacity(0.10 + Double(i % 4) * 0.06))
                             .frame(height: cell)
                     }
@@ -1147,15 +761,12 @@ private struct PhoneLockGlyph: View {
                 .frame(width: size.width, height: size.height, alignment: .top)
 
                 Color.black
-                    .opacity(locked ? 0.46 : 0)
-                    .animation(.easeInOut(duration: 0.55), value: locked)
+                    .opacity(0.46)
 
                 VStack(spacing: 7) {
-                    Image(systemName: locked ? "lock.fill" : "lock.open.fill")
+                    Image(systemName: "lock.fill")
                         .font(.system(size: 26, weight: .semibold))
                         .foregroundStyle(.white)
-                        .scaleEffect(locked ? 1 : 0.84)
-                        .animation(.spring(response: 0.42, dampingFraction: 0.58), value: locked)
                     Text("仅本机")
                         .font(.system(size: 7, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.92))
@@ -1163,24 +774,8 @@ private struct PhoneLockGlyph: View {
                         .padding(.vertical, 2.5)
                         .background(Capsule().fill(.white.opacity(0.16)))
                 }
-                .opacity(locked ? 1 : 0)
-                .animation(.easeOut(duration: 0.3).delay(0.12), value: locked)
             }
             .frame(width: size.width, height: size.height)
         }
-        .onAppear { start() }
-        .onChange(of: active) { _, on in
-            if on { start() } else { locked = false }
-        }
-    }
-
-    private func start() {
-        guard active, !locked else { return }
-        locked = false
-        if UIAccessibility.isReduceMotionEnabled {
-            locked = true
-            return
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { locked = true }
     }
 }

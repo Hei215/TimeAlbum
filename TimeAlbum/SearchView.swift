@@ -143,7 +143,7 @@ struct SearchResultsPane: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 62)
-        .liquidGlass(RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: !search.isIndexing)
+        .liquidGlass(RoundedRectangle(cornerRadius: AppStyle.Radius.medium, style: .continuous), interactive: !search.isIndexing)
     }
 
     // MARK: - 热门搜索
@@ -160,7 +160,7 @@ struct SearchResultsPane: View {
                             .font(.system(size: 14))
                             .padding(.vertical, 10)
                             .frame(maxWidth: .infinity)
-                            .liquidGlass(RoundedRectangle(cornerRadius: 12), interactive: true)
+                            .liquidGlass(RoundedRectangle(cornerRadius: AppStyle.Radius.small), interactive: true)
                     }
                     .buttonStyle(.plain)
                 }

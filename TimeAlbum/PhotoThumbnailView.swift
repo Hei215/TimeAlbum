@@ -8,9 +8,9 @@ enum ThumbnailCache {
     static let shared: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         // 5 列时每格约 78pt，3 倍屏约 234px；按 384px 请求留了余量，放大也不糊。
-        // 384px 解码后约 590KB，160 张封顶约 70MB，滚过去不会马上被淘汰。
-        cache.countLimit = 160
-        cache.totalCostLimit = 70 * 1024 * 1024
+        // 缓存放宽到 240 张 / 120MB：来回滚动时不容易被淘汰，避免滑出去又滑回来反复解码。
+        cache.countLimit = 240
+        cache.totalCostLimit = 120 * 1024 * 1024
         return cache
     }()
 
@@ -73,8 +73,8 @@ enum PhotoImageLoader {
             // 关键：不要 opportunistic。那个模式会先回一张降采样的模糊图，
             // 一旦把它缓存下来，格子里就永远是糊的。
             options.deliveryMode = .highQualityFormat
-            // exact 让 PhotoKit 按我们要的像素精算，而不是就近取一个粗糙档位
-            options.resizeMode = .exact
+            // fast 就近取档解码，比 exact 精算快；格子尺寸小，边缘这点柔化看不出来
+            options.resizeMode = .fast
             options.version = .current
             PHImageManager.default().requestImage(
                 for: asset, targetSize: target, contentMode: .aspectFill, options: options
@@ -117,11 +117,11 @@ enum PhotoImageLoader {
     }
 }
 
-/// 缩略图请求闸门：同时最多 8 个在跑。
+/// 缩略图请求闸门：同时最多 10 个在跑。
 /// 首屏 200 张铺下来时，如果不限流，一拍就是一两百个 requestImage，
 /// PhotoKit 内部队列被塞满，最先请求的那几张反而最后到，看起来就是「半天不出图」。
 actor ThumbnailGate {
-    static let shared = ThumbnailGate(limit: 8)
+    static let shared = ThumbnailGate(limit: 10)
 
     private let limit: Int
     private var active = 0

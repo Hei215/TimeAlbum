@@ -103,6 +103,10 @@ struct ContentView: View {
 
     @State private var visibleGroupID: String?
 
+    // 右侧时间索引条拖动状态
+    @State private var indexDragIndex: Int?
+    @State private var indexBubbleVisible = false
+
     // 设置项
     @AppStorage(TAKeys.columns) private var settingColumns = 5
     @AppStorage(TAKeys.showDuration) private var showDuration = true
@@ -173,7 +177,7 @@ struct ContentView: View {
         } message: {
             Text("整组照片会移到「最近删除」，可在回收站恢复。")
         }
-        // 首次启动：等启动遮罩退场后再淡入四屏引导。
+        // 首次启动：等系统启动屏退场后再淡入四屏引导。
         // 用整屏 overlay 而不是 fullScreenCover：cover 会被单独塞进一个
         // presentation 容器，宽度偶尔不是屏幕宽度，导致左右切边；overlay 直接吃父视图尺寸。
         .overlay {
@@ -643,72 +647,144 @@ struct ContentView: View {
                 GeometryReader { geo in
                     let usableWidth = max(1, geo.size.width - 4)
                     ScrollViewReader { scrollProxy in
-                    ScrollView {
-                        LazyVStack(spacing: 26) {
-                            ForEach(groupedPhotos) { group in
-                                daySection(group, totalWidth: usableWidth)
-                                    .id(group.id)
-                                    .background {
-                                        GeometryReader { proxy in
-                                            Color.clear.preference(
-                                                key: AlbumSectionOffsetKey.self,
-                                                value: [group.id: proxy.frame(in: .named("albumScroll")).minY]
-                                            )
-                                        }
+                        ZStack(alignment: .trailing) {
+                            ScrollView {
+                                LazyVStack(spacing: 26) {
+                                    ForEach(groupedPhotos) { group in
+                                        daySection(group, totalWidth: usableWidth)
+                                            .id(group.id)
+                                            .background {
+                                                GeometryReader { proxy in
+                                                    Color.clear.preference(
+                                                        key: AlbumSectionOffsetKey.self,
+                                                        value: [group.id: proxy.frame(in: .named("albumScroll")).minY]
+                                                    )
+                                                }
+                                            }
                                     }
+                                }
+                                .padding(.horizontal, 2)
+                                .padding(.top, 6)
+                                .padding(.bottom, 170)
+                                // 划选用的 UIKit 手势桥，挂在滚动视图上（见文件末尾）。
+                                // 它自己不带任何画面，只是一个挂载点。
+                                .background {
+                                    SelectionPanBridge(
+                                        isEnabled: selectMode,
+                                        onBegan: { point in beginSelectionDrag(atScreenPoint: point) },
+                                        onChanged: { point in updateSelectionDrag(at: point) },
+                                        onEnded: { endSelectionDrag() }
+                                    )
+                                    .frame(width: 0, height: 0)
+                                }
                             }
+                            .coordinateSpace(name: "albumScroll")
+                            .scrollIndicators(.visible)
+                            .coordinateSpace(name: "albumGrid")
+                            .refreshable {
+                                // 和系统照片一致：在相册顶部往下拉即可刷新
+                                await photoManager.loadPhotos()
+                                await photoManager.loadTrash()
+                                await photoManager.loadAlbums()
+                            }
+                            .onPreferenceChange(GridCellFramesKey.self) { gridCellFrames = $0 }
+                            .onPreferenceChange(AlbumSectionOffsetKey.self) { offsets in
+                                updateVisibleSection(offsets)
+                            }
+                            .simultaneousGesture(pinchGesture)
+                            // 顶栏用 safeAreaInset 挂到滚动视图上：
+                            // ① 它自己落在状态栏下方，不会压住时间、信号、灵动岛；
+                            // ② 滚动内容自动让出这段高度，而不是被一条硬边切断；
+                            // ③ 内容从玻璃胶囊底下穿过去滚动，和系统「照片」一致。
+                            .safeAreaInset(edge: .top, spacing: 0) {
+                                VStack(spacing: 0) {
+                                    albumTopBar
+                                    limitedAccessBanner
+                                }
+                                .padding(.top, 4)
+                                .background(alignment: .top) {
+                                    // 渐隐背景往上铺到状态栏底下，状态栏和顶栏是同一块底色
+                                    topBarFade.ignoresSafeArea(edges: .top)
+                                }
+                            }
+
+                            indexBar(scrollProxy: scrollProxy, height: geo.size.height)
+                                .padding(.trailing, 4)
+                                .allowsHitTesting(!groupedPhotos.isEmpty)
                         }
-                        .padding(.horizontal, 2)
-                        .padding(.top, 6)
-                        .padding(.bottom, 170)
-                        // 划选用的 UIKit 手势桥，挂在滚动视图上（见文件末尾）。
-                        // 它自己不带任何画面，只是一个挂载点。
-                        .background {
-                            SelectionPanBridge(
-                                isEnabled: selectMode,
-                                onBegan: { point in beginSelectionDrag(atScreenPoint: point) },
-                                onChanged: { point in updateSelectionDrag(at: point) },
-                                onEnded: { endSelectionDrag() }
-                            )
-                            .frame(width: 0, height: 0)
-                        }
-                    }
-                    .coordinateSpace(name: "albumScroll")
-                    // 右侧只留系统自带那根滚动滑块
-                    .scrollIndicators(.visible)
-                    // 拖选时格子和手指都用这一套坐标系，滚动时两边同步位移，
-                    // 不会再出现「点在上半屏、选中下半屏」的错位。
-                    .coordinateSpace(name: "albumGrid")
-                    .refreshable {
-                        // 和系统照片一致：在相册顶部往下拉即可刷新
-                        await photoManager.loadPhotos()
-                        await photoManager.loadTrash()
-                        await photoManager.loadAlbums()
-                    }
-                    .onPreferenceChange(GridCellFramesKey.self) { gridCellFrames = $0 }
-                    .onPreferenceChange(AlbumSectionOffsetKey.self) { offsets in
-                        updateVisibleSection(offsets)
-                    }
-                    .simultaneousGesture(pinchGesture)
-                    // 顶栏用 safeAreaInset 挂到滚动视图上：
-                    // ① 它自己落在状态栏下方，不会压住时间、信号、灵动岛；
-                    // ② 滚动内容自动让出这段高度，而不是被一条硬边切断；
-                    // ③ 内容从玻璃胶囊底下穿过去滚动，和系统「照片」一致。
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        VStack(spacing: 0) {
-                            albumTopBar
-                            limitedAccessBanner
-                        }
-                        .padding(.top, 4)
-                        .background(alignment: .top) {
-                            // 渐隐背景往上铺到状态栏底下，状态栏和顶栏是同一块底色
-                            topBarFade.ignoresSafeArea(edges: .top)
-                        }
-                    }
+                        .overlay { indexBubble }
                     }   // ScrollViewReader
                 }
             }
         }
+    }
+
+    // MARK: - 右侧时间索引条
+
+    /// 拖动索引条时居中浮起的日期气泡，松手淡出
+    private var indexBubble: some View {
+        Group {
+            if indexBubbleVisible, let idx = indexDragIndex,
+               groupedPhotos.indices.contains(idx) {
+                let g = groupedPhotos[idx]
+                VStack(spacing: 3) {
+                    Text(g.title)
+                        .font(.system(size: 17, weight: .semibold))
+                    Text(g.weekday)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 22)
+                .padding(.vertical, 14)
+                .background(.ultraThinMaterial,
+                            in: RoundedRectangle(cornerRadius: AppStyle.Radius.large, style: .continuous))
+                .shadow(color: .black.opacity(AppStyle.Shadow.overlayOpacity),
+                        radius: AppStyle.Shadow.overlayRadius, y: AppStyle.Shadow.overlayY)
+                .transition(.opacity)
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func indexBar(scrollProxy: ScrollViewProxy, height: CGFloat) -> some View {
+        let n = groupedPhotos.count
+        let barBlue = Color(red: 0.0, green: 0.48, blue: 1.0)
+        return VStack(spacing: 6) {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 9, weight: .semibold))
+            Capsule()
+                .fill(.primary.opacity(0.12))
+                .frame(width: 6, height: max(60, height * 0.32))
+                .overlay(alignment: .top) {
+                    Capsule()
+                        .fill(barBlue.opacity(0.85))
+                        .frame(height: 26)
+                }
+            Image(systemName: "arrow.down")
+                .font(.system(size: 9, weight: .semibold))
+        }
+        .foregroundStyle(.secondary)
+        .padding(.vertical, 10)
+        .padding(.horizontal, 6)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    guard n > 1 else { return }
+                    let ratio = min(1, max(0, value.location.y / max(1, height)))
+                    let idx = min(n - 1, Int(ratio * CGFloat(n - 1)))
+                    if idx != indexDragIndex {
+                        indexDragIndex = idx
+                        scrollProxy.scrollTo(groupedPhotos[idx].id, anchor: .top)
+                    }
+                    indexBubbleVisible = true
+                }
+                .onEnded { _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        indexBubbleVisible = false
+                    }
+                }
+        )
     }
 
     /// 双指捏合：捏开 = 图变大（列变少），捏拢 = 图变小（列变多）
@@ -760,7 +836,7 @@ struct ContentView: View {
             .overlay {
                 Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
             }
-            .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+            .shadow(color: .black.opacity(AppStyle.Shadow.raisedOpacity), radius: AppStyle.Shadow.raisedRadius, y: AppStyle.Shadow.raisedY)
 
             Button {
                 closeSearch()
@@ -847,7 +923,7 @@ struct ContentView: View {
                         .overlay {
                             Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
                         }
-                        .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                        .shadow(color: .black.opacity(AppStyle.Shadow.raisedOpacity), radius: AppStyle.Shadow.raisedRadius, y: AppStyle.Shadow.raisedY)
                         .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -870,7 +946,7 @@ struct ContentView: View {
                             .overlay {
                                 Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
                             }
-                            .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                            .shadow(color: .black.opacity(AppStyle.Shadow.raisedOpacity), radius: AppStyle.Shadow.raisedRadius, y: AppStyle.Shadow.raisedY)
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
@@ -903,7 +979,7 @@ struct ContentView: View {
                     .overlay {
                         Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
                     }
-                    .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                    .shadow(color: .black.opacity(AppStyle.Shadow.raisedOpacity), radius: AppStyle.Shadow.raisedRadius, y: AppStyle.Shadow.raisedY)
                 }
                 .buttonStyle(.plain)
 
@@ -1200,7 +1276,7 @@ struct ContentView: View {
                 }
                 // 转场源也声明成圆角，放大那一瞬间不会先出现一个方角再变圆
                 .matchedTransitionSource(id: asset.localIdentifier, in: photoNamespace) { source in
-                    source.clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                    source.clipShape(RoundedRectangle(cornerRadius: AppStyle.Radius.tag, style: .continuous))
                 }
         }
     }
@@ -1253,7 +1329,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             }
 
-            RoundedRectangle(cornerRadius: 3)
+            RoundedRectangle(cornerRadius: AppStyle.Radius.tag)
                 .stroke(isSelected ? Color.blue : Color.clear, lineWidth: 3)
 
             if selectMode {
@@ -1503,7 +1579,7 @@ struct ContentView: View {
     /// 未授权阶段的纯色占位：不构建任何标签页，避免提前触碰 PhotoKit。
     private var welcomePlaceholder: some View {
         // 未授权占位：底色与欢迎页第一屏（蓝）柔渐变保持一致，
-        // 避免启动遮罩退场、欢迎页淡入之间露出一块纯白/纯灰的闪屏。
+        // 避免系统启动屏退场、欢迎页淡入之间露出一块纯白/纯灰的闪屏。
         LinearGradient(
             colors: [
                 Color(red: 0.00, green: 0.48, blue: 1.00).opacity(0.12),
@@ -1732,14 +1808,14 @@ struct CoachMarkOverlay: View {
                     path.addRect(CGRect(x: -200, y: -400,
                                         width: screen.width + 400,
                                         height: screen.height + 800))
-                    path.addRoundedRect(in: hole, cornerSize: CGSize(width: 18, height: 18))
+                    path.addRoundedRect(in: hole, cornerSize: CGSize(width: AppStyle.Radius.large, height: AppStyle.Radius.large))
                 }
                 .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
                 .contentShape(Rectangle())
                 .onTapGesture { advance() }
 
                 // 洞口描一圈细亮边，指向更明确
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: AppStyle.Radius.large, style: .continuous)
                     .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.5)
                     .frame(width: hole.width, height: hole.height)
                     .position(x: hole.midX, y: hole.midY)
@@ -1764,7 +1840,7 @@ struct CoachMarkOverlay: View {
     private func bubble(maxWidth: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                RoundedRectangle(cornerRadius: AppStyle.Radius.tag, style: .continuous)
                     .fill(accent)
                     .frame(width: 10, height: 10)
                 Text(step.title)
@@ -1809,14 +1885,14 @@ struct CoachMarkOverlay: View {
         }
         .padding(18)
         .background {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: AppStyle.Radius.large, style: .continuous)
                 .fill(.ultraThinMaterial)
         }
         .overlay {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
+            RoundedRectangle(cornerRadius: AppStyle.Radius.large, style: .continuous)
                 .strokeBorder(accent.opacity(0.16), lineWidth: 1)
         }
-        .shadow(color: .black.opacity(0.24), radius: 24, y: 12)
+        .shadow(color: .black.opacity(AppStyle.Shadow.overlayOpacity), radius: AppStyle.Shadow.overlayRadius, y: AppStyle.Shadow.overlayY)
     }
 
     /// 卡片放在洞口上方或下方，避免挡住要指的东西

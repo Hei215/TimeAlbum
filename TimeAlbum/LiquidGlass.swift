@@ -107,7 +107,7 @@ struct CircleGlassButton: View {
                     Circle()
                         .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6)
                 }
-                .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                .shadow(color: .black.opacity(AppStyle.Shadow.raisedOpacity), radius: AppStyle.Shadow.raisedRadius, y: AppStyle.Shadow.raisedY)
                 // 明确命中区域：圆外透明区域不抢手势，圆内一定能点到
                 .contentShape(Circle())
         }
@@ -208,5 +208,37 @@ extension View {
     func multiSelectHitArea() -> some View {
         frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
+    }
+}
+
+// MARK: - 统一视觉规范
+//
+// 全 App 共用的圆角、阴影、填充层级。页面里不要随手写圆角 / 投影数值，
+// 统一从这里取，避免同一屏上圆角大小不一、投影参数各写各的。
+
+enum AppStyle {
+
+    /// 圆角阶梯：卡片 / 容器只分三档，角标单独一档。
+    enum Radius {
+        /// 小卡片、输入框、设置项
+        static let small: CGFloat = 10
+        /// 中卡片、相簿封面、设置分组
+        static let medium: CGFloat = 14
+        /// 大卡片、弹窗、插画卡
+        static let large: CGFloat = 20
+        /// 角标、小标签
+        static let tag: CGFloat = 4
+    }
+
+    /// 投影层级：只用来表达「这一层被抬起来了」。
+    enum Shadow {
+        /// 普通浮层：按钮、贴在内容上的小卡片
+        static let raisedOpacity: Double = 0.08
+        static let raisedRadius: CGFloat = 10
+        static let raisedY: CGFloat = 3
+        /// 高弹层：底部工具条、弹窗、二维码卡
+        static let overlayOpacity: Double = 0.16
+        static let overlayRadius: CGFloat = 18
+        static let overlayY: CGFloat = 8
     }
 }
