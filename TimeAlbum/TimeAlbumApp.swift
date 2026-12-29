@@ -50,14 +50,14 @@ struct SettingsView: View {
         Form {
                 // MARK: 新手引导
                 Section {
-                    setRow(icon: "sparkles", tint: .accentColor, title: "重新观看欢迎页") {
+                    guideRow(glyph: "sparkles", title: "重新观看欢迎页") {
                         dismiss()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                             NotificationCenter.default.post(name: .taShowWelcome, object: nil)
                         }
                     }
 
-                    setRow(icon: "hand.tap", tint: .teal, title: "重看操作提示") {
+                    guideRow(glyph: "hand.tap", title: "重看操作提示") {
                         dismiss()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                             NotificationCenter.default.post(name: .taShowCoach, object: nil)
@@ -237,6 +237,26 @@ struct SettingsView: View {
                          action: @escaping () -> Void) -> some View {
         HStack(spacing: 12) {
             aboutIcon(icon, tint: tint)
+            Text(title)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .frame(minHeight: 28)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: action)
+    }
+
+    /// 新手引导行的图标回到以前的样子：直接一枚强调色 SF Symbol，不用彩色方角块
+    private func guideRow(glyph: String, title: String,
+                          action: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: glyph)
+                .font(.system(size: 18))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 26, alignment: .center)
             Text(title)
                 .foregroundStyle(.primary)
             Spacer(minLength: 8)
