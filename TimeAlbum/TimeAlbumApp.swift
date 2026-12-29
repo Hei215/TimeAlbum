@@ -728,12 +728,12 @@ extension ButtonStyle where Self == RowPressButtonStyle {
 
 // MARK: - 分段控件
 
-/// 设置页自己的分段控件（液态玻璃版）。
+/// 设置页自己的分段控件（底栏那颗玻璃的滑动版）。
 ///
 /// 系统 `.pickerStyle(.segmented)` 在 iOS 26 上是玻璃材质，但轨道和选中块几乎同色，
 /// 放在白色卡片上完全分不出选中项，所以自己画一层：
-/// 外层一条玻璃轨道，选中项是一颗带强调色 tint 的玻璃滑块，
-/// 两者都走原生 `glassEffect`，按下时玻璃会像系统控件那样微微鼓起。
+/// 一条玻璃轨道 + 一颗不染色的玻璃滑块，滑块和底栏选中项一样会「滑」过去——
+/// 既能在分段之间点按，也能按住整条左右拖着走，滑块 1:1 跟手，松手弹到最近的一格。
 struct TASegmented<Value: Hashable>: View {
     @Binding var value: Value
     let items: [(value: Value, title: String)]
@@ -743,49 +743,90 @@ struct TASegmented<Value: Hashable>: View {
         self.items = items.map { (value: $0.0, title: $0.1) }
     }
 
+    /// 拖动中滑块的连续位置（0…count-1），nil 表示停在选中项上
+    @State private var dragProgress: CGFloat?
+    @State private var pressFeedback = UISelectionFeedbackGenerator()
+
     private var fontSize: CGFloat { items.count > 4 ? 12 : 13 }
     private let pillHeight: CGFloat = 32
     private var corner: CGFloat { pillHeight / 2 }
     private var selectedIndex: Int {
         items.firstIndex { $0.value == value } ?? 0
     }
+    private var restProgress: CGFloat { CGFloat(selectedIndex) }
+    private var liveProgress: CGFloat { dragProgress ?? restProgress }
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(items.indices, id: \.self) { i in
-                let selected = i == selectedIndex
-                Button {
-                    guard !selected else { return }
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
-                        value = items[i].value
-                    }
-                } label: {
-                    Text(items[i].title)
-                        .font(.system(size: fontSize, weight: selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? Color.primary : Color.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: pillHeight)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .background(alignment: .leading) {
-            // 只有选中项是一颗玻璃滑块，整条轨道是另一层玻璃：
-            // 每个分段各自挂一片玻璃会在接缝处留下一条条透明缝隙，看起来像散开的药丸
-            GeometryReader { geo in
-                let step = geo.size.width / CGFloat(max(1, items.count))
+        GeometryReader { geo in
+            // 3pt 轨道内边距，滑块宽度正好等于一格
+            let inner = max(1, geo.size.width - 6)
+            let step = inner / CGFloat(max(1, items.count))
+
+            ZStack(alignment: .leading) {
+                // 滑块压在文字下面：玻璃会把身后那一格糊掉，所以文字要另起一层盖在上面
                 Capsule()
                     .fill(Color.clear)
                     .frame(width: step, height: pillHeight)
-                    .liquidGlass(Capsule(), tint: Color.accentColor.opacity(0.42), interactive: true)
-                    .offset(x: step * CGFloat(selectedIndex))
+                    .liquidGlass(Capsule(), interactive: true)
+                    .shadow(color: .black.opacity(0.10), radius: 6, y: 2)
+                    .offset(x: step * liveProgress)
+                    .allowsHitTesting(false)
+
+                HStack(spacing: 0) {
+                    ForEach(items.indices, id: \.self) { i in
+                        Button {
+                            guard i != selectedIndex else { return }
+                            pressFeedback.selectionChanged()
+                            withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+                                value = items[i].value
+                            }
+                        } label: {
+                            Text(items[i].title)
+                                .font(.system(size: fontSize, weight: i == selectedIndex ? .semibold : .regular))
+                                .foregroundStyle(i == selectedIndex ? Color.primary : Color.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: pillHeight)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
-            .frame(height: pillHeight)
+            .padding(3)
+            .liquidGlass(RoundedRectangle(cornerRadius: corner + 3, style: .continuous))
+            .contentShape(Rectangle())
+            .simultaneousGesture(dragGesture(step: step))
         }
-        .padding(3)
-        .liquidGlass(RoundedRectangle(cornerRadius: corner + 3, style: .continuous))
+        .frame(height: pillHeight + 6)
+    }
+
+    /// 按住整条左右拖着走：滑块连续跟手，松手弹到最近一格
+    private func dragGesture(step: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 4)
+            .onChanged { g in
+                // 竖向滑动留给列表滚动，只有横向更明显时才接管
+                guard dragProgress != nil
+                        || abs(g.translation.width) > abs(g.translation.height) else { return }
+
+                let raw = (g.startLocation.x - 3 - step / 2 + g.translation.width) / step
+                let clamped = min(max(raw, 0), CGFloat(items.count - 1))
+                dragProgress = clamped
+
+                let nearest = Int(clamped.rounded())
+                if nearest != selectedIndex {
+                    pressFeedback.selectionChanged()
+                    value = items[nearest].value
+                }
+            }
+            .onEnded { _ in
+                guard dragProgress != nil else { return }
+                let nearest = Int((dragProgress ?? restProgress).rounded())
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+                    dragProgress = nil
+                    value = items[min(max(nearest, 0), items.count - 1)].value
+                }
+            }
     }
 }
