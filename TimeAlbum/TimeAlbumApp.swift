@@ -29,16 +29,9 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage(TAKeys.theme) private var theme: Int = 0
-    @AppStorage(TAKeys.mainBlur) private var mainBlur: Bool = true
-    @AppStorage(TAKeys.mainSource) private var mainSource: Int = 0
-    @AppStorage(TAKeys.mainAssetID) private var mainAssetID: String = ""
-    @AppStorage(TAKeys.mainBlurRadius) private var mainRadiusSetting: Double = 40
-    @AppStorage(TAKeys.mainBlurStyle) private var mainBlurStyle: Int = 1
     @AppStorage(TAKeys.columns) private var columns: Int = 5
     @AppStorage(TAKeys.showDuration) private var showDuration: Bool = true
 
-    @State private var mainPickerItem: PhotosPickerItem?
-    @State private var mainPreview: UIImage?
     @State private var cacheBytes: Int = 0
     @State private var cacheCount: Int = 0
     @State private var showClearDone = false
@@ -57,33 +50,17 @@ struct SettingsView: View {
         Form {
                 // MARK: 新手引导
                 Section {
-                    Button {
+                    setRow(icon: "sparkles", tint: .accentColor, title: "重新观看欢迎页") {
                         dismiss()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                             NotificationCenter.default.post(name: .taShowWelcome, object: nil)
                         }
-                    } label: {
-                        HStack {
-                            Label("重新观看欢迎页", systemImage: "sparkles")
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
-                        }
                     }
 
-                    Button {
+                    setRow(icon: "hand.tap", tint: .teal, title: "重看操作提示") {
                         dismiss()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                             NotificationCenter.default.post(name: .taShowCoach, object: nil)
-                        }
-                    } label: {
-                        HStack {
-                            Label("重看操作提示", systemImage: "hand.tap")
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.tertiary)
                         }
                     }
                 } header: {
@@ -98,63 +75,6 @@ struct SettingsView: View {
                     TASegmented(value: $theme, items: [(0, "跟随系统"), (1, "浅色"), (2, "深色")])
                 } header: {
                     Text("外观")
-                }
-                .listRowBackground(Color(.secondarySystemGroupedBackground))
-
-                // MARK: 背景模糊
-                Section {
-                    Toggle("主界面模糊背景", isOn: $mainBlur)
-                    if mainBlur {
-                        TASegmented(value: $mainSource, items: [(0, "最近一张照片"), (1, "自定义图片")])
-                        .onChange(of: mainSource) { _, newValue in
-                            if newValue == 0 { mainPickerItem = nil }
-                        }
-
-                        if mainSource == 1 {
-                            PhotosPicker(selection: $mainPickerItem, matching: .images) {
-                                HStack {
-                                    Text("选择图片")
-                                    Spacer()
-                                    if let mainPreview {
-                                        Image(uiImage: mainPreview)
-                                            .resizable()
-                                            .scaledToFill()
-                                            .frame(width: 34, height: 34)
-                                            .clipShape(RoundedRectangle(cornerRadius: AppStyle.Radius.tag))
-                                    } else {
-                                        Text("未选择").foregroundStyle(.secondary)
-                                    }
-                                    Image(systemName: "chevron.right")
-                                        .font(.footnote.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
-                            }
-                            .onChange(of: mainPickerItem) { _, item in
-                                guard let item else { return }
-                                Task { await loadMainCustom(item) }
-                            }
-                        }
-
-                        HStack {
-                            Text("模糊半径")
-                            Slider(value: $mainRadiusSetting, in: 0...100, step: 2) {
-                                Text("模糊半径")
-                            } minimumValueLabel: {
-                                Image(systemName: "drop")
-                            } maximumValueLabel: {
-                                Image(systemName: "drop.fill")
-                            }
-                            Text("\(Int(mainRadiusSetting))")
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .frame(width: 34, alignment: .trailing)
-                        }
-                        TASegmented(value: $mainBlurStyle, items: [(0, "纯模糊"), (1, "磨砂白"), (2, "磨砂暗")])
-                    }
-                } header: {
-                    Text("背景")
-                } footer: {
-                    Text("开启后主界面用最近一张照片做淡白色磨砂底，往下滑照片会透出来一点；关闭则回到纯色背景。")
                 }
                 .listRowBackground(Color(.secondarySystemGroupedBackground))
 
@@ -284,9 +204,11 @@ struct SettingsView: View {
         }
         // 设置页走系统分组列表：浅灰底 + 白色圆角卡片，不叠照片模糊底，避免控件和背景糊成同色
         .scrollContentBackground(.hidden)
+        // 底栏是悬浮玻璃条，最后一行要能滚到它上面，不然会被压住半行
+        .contentMargins(.bottom, 80, for: .scrollContent)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("设置")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
         .enableSwipeBack()
         .onAppear {
             #if DEBUG
@@ -296,7 +218,6 @@ struct SettingsView: View {
             }
             #endif
             refreshCacheInfo()
-            mainPreview = TAFiles.image(TAFiles.mainCustomName)
         }
         .sheet(isPresented: $showSupport) {
             SupportSheet()
@@ -309,6 +230,23 @@ struct SettingsView: View {
         .alert("已清除", isPresented: $showClearDone) {
             Button("好", role: .cancel) {}
         }
+    }
+
+    /// 设置页的可点行：彩色方角图标 + 主文字色标题 + 右侧箭头
+    private func setRow(icon: String, tint: Color, title: String,
+                         action: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            aboutIcon(icon, tint: tint)
+            Text(title)
+                .foregroundStyle(.primary)
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .frame(minHeight: 28)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: action)
     }
 
     /// 关于页里统一方角图标，尺寸和名字行对齐
@@ -338,95 +276,18 @@ struct SettingsView: View {
         cacheCount = ThumbnailCache.usedCount
     }
 
-    private func loadMainCustom(_ item: PhotosPickerItem) async {
-        guard let data = try? await item.loadTransferable(type: Data.self),
-              let image = UIImage(data: data) else { return }
-        TAFiles.save(image, as: TAFiles.mainCustomName)
-        await MainActor.run {
-            mainPreview = image
-            mainSource = 1
-            mainAssetID = ""
-        }
-    }
 }
-// MARK: - 主界面背景
-//
-// 白色淡磨砂：用最近一张照片压到自己几乎看不见的程度，
-// 只剩一点点颜色温度透上来，滚动时也不会抢照片的注意力。
-
-struct MainBlurBackground: View {
-    let asset: PHAsset?
-
-    @AppStorage(TAKeys.mainBlur) private var enabled: Bool = true
-    @AppStorage(TAKeys.mainBlurRadius) private var radiusSetting: Double = 40
-    @AppStorage(TAKeys.mainBlurStyle) private var style: Int = 1
-
-    @AppStorage(TAKeys.mainSource) private var source = 0
-    @State private var image: UIImage?
-
-    /// 蒙版浓淡：自定义图片是用户自己挑的，压太死等于白选，所以比「最近一张」更淡一档
-    private var veil: Color {
-        let custom = source == 1
-        switch style {
-        case 1: return Color(uiColor: .systemBackground).opacity(custom ? 0.80 : 0.88)
-        case 2: return Color(uiColor: .systemBackground).opacity(custom ? 0.66 : 0.78)
-        default: return Color(uiColor: .systemBackground).opacity(custom ? 0.42 : 0.58)
-        }
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color(uiColor: .systemBackground)
-                if enabled, let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                        .blur(radius: CGFloat(radiusSetting) * 0.9, opaque: true)
-                    veil
-                }
-            }
-        }
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .task(id: "\(source)-\(asset?.localIdentifier ?? "")") {
-            // 自定义图片优先读沙盒文件（不依赖照片权限），没有再退回照片
-            if source == 1, let fileImage = TAFiles.image(TAFiles.mainCustomName) {
-                image = fileImage
-                return
-            }
-            guard let asset else { image = nil; return }
-            await ThumbnailGate.shared.acquire()
-            let img = await PhotoImageLoader.load(asset, target: CGSize(width: 700, height: 700))
-            await ThumbnailGate.shared.release()
-            if let img { image = img }
-        }
-    }
-}
-
 // MARK: - 全局背景
 //
-// TabView 每一页都自带不透明底，往最外层挂 .background 会被整页盖掉；
-// 所以做成「每页自己铺一层」：ZStack 底层放 MainBlurBackground，上层放页面内容。
-// 除了启动页，所有页面都套这个。
+// TabView 每一页都自带不透明底，所以每页自己铺一层纯色底（与系统「照片」一致），
+// 不再叠照片模糊底。
 
 struct TaBackdropModifier: ViewModifier {
-    @AppStorage(TAKeys.mainBlur) private var mainBlur = true
-    @State private var fallback: PHAsset?
-
     func body(content: Content) -> some View {
         ZStack {
-            if mainBlur {
-                MainBlurBackground(asset: fallback)
-            } else {
-                Color(uiColor: .systemBackground).ignoresSafeArea()
-            }
+            Color(uiColor: .systemBackground)
+                .ignoresSafeArea()
             content
-        }
-        .task {
-            if fallback == nil { fallback = PhotoManager.latestAsset() }
         }
     }
 }
@@ -867,16 +728,15 @@ extension ButtonStyle where Self == RowPressButtonStyle {
 
 // MARK: - 分段控件
 
-/// 设置页自己的分段控件。
+/// 设置页自己的分段控件（液态玻璃版）。
 ///
-/// 为什么不用系统的 `.pickerStyle(.segmented)`：设置页底下压着主界面的模糊背景，
-/// 系统分段控件在 iOS 26 上是玻璃材质，轨道和选中块几乎同色 ——
-/// 看起来就是「按钮和背景一个颜色」，选没选中完全分不出来。
-/// 这条自己画：浅灰轨道 + 白色滑块 + 一点投影，放任何背景上都立得住。
+/// 系统 `.pickerStyle(.segmented)` 在 iOS 26 上是玻璃材质，但轨道和选中块几乎同色，
+/// 放在白色卡片上完全分不出选中项，所以自己画一层：
+/// 外层一条玻璃轨道，选中项是一颗带强调色 tint 的玻璃滑块，
+/// 两者都走原生 `glassEffect`，按下时玻璃会像系统控件那样微微鼓起。
 struct TASegmented<Value: Hashable>: View {
     @Binding var value: Value
     let items: [(value: Value, title: String)]
-    @Namespace private var ns
 
     init(value: Binding<Value>, items: [(Value, String)]) {
         self._value = value
@@ -884,44 +744,48 @@ struct TASegmented<Value: Hashable>: View {
     }
 
     private var fontSize: CGFloat { items.count > 4 ? 12 : 13 }
+    private let pillHeight: CGFloat = 32
+    private var corner: CGFloat { pillHeight / 2 }
+    private var selectedIndex: Int {
+        items.firstIndex { $0.value == value } ?? 0
+    }
 
     var body: some View {
         HStack(spacing: 0) {
             ForEach(items.indices, id: \.self) { i in
-                let item = items[i]
-                let selected = item.value == value
+                let selected = i == selectedIndex
                 Button {
                     guard !selected else { return }
-                    withAnimation(.snappy(duration: 0.22)) { value = item.value }
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                        value = items[i].value
+                    }
                 } label: {
-                    Text(item.title)
+                    Text(items[i].title)
                         .font(.system(size: fontSize, weight: selected ? .semibold : .regular))
                         .foregroundStyle(selected ? Color.primary : Color.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 30)
-                        .background {
-                            if selected {
-                                RoundedRectangle(cornerRadius: AppStyle.Radius.tag, style: .continuous)
-                                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                                    .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
-                                    .matchedGeometryEffect(id: "seg", in: ns)
-                            }
-                        }
-                        .contentShape(Rectangle())
+                        .frame(height: pillHeight)
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: AppStyle.Radius.small, style: .continuous)
-                .fill(Color.primary.opacity(0.06))
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppStyle.Radius.small, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
-                )
-        )
+        .background(alignment: .leading) {
+            // 只有选中项是一颗玻璃滑块，整条轨道是另一层玻璃：
+            // 每个分段各自挂一片玻璃会在接缝处留下一条条透明缝隙，看起来像散开的药丸
+            GeometryReader { geo in
+                let step = geo.size.width / CGFloat(max(1, items.count))
+                Capsule()
+                    .fill(Color.clear)
+                    .frame(width: step, height: pillHeight)
+                    .liquidGlass(Capsule(), tint: Color.accentColor.opacity(0.42), interactive: true)
+                    .offset(x: step * CGFloat(selectedIndex))
+            }
+            .frame(height: pillHeight)
+        }
+        .padding(3)
+        .liquidGlass(RoundedRectangle(cornerRadius: corner + 3, style: .continuous))
     }
 }

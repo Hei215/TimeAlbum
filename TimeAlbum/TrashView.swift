@@ -52,7 +52,7 @@ struct TrashView: View {
             #endif
         }
         .navigationTitle(selectMode ? "已选 \(selectedIDs.count) 项" : "最近删除")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(selectMode ? .inline : .large)
         // 多选时把底部「相册 / 相簿 / 回收站」收掉，位置让给还原 / 删除
         // 进大图时也要收底栏（子视图上的 toolbar 隐藏会被这层覆盖，只能在这里一起判断）
         .toolbar(selectMode || viewerPayload != nil ? .hidden : .visible, for: .tabBar)

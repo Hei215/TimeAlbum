@@ -40,8 +40,8 @@ struct AlbumsView: View {
                             albumCard(album)
                         }
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 6)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
                     .padding(.bottom, 110)
                 }
             }

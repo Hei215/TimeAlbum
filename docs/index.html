@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>相册 3.0（Build 43）下载 · 按时间分类的相册</title>
+<title>相册 3.0（Build 45）下载 · 按时间分类的相册</title>
 <meta name="description" content="相册——主打按时间分类的 iOS 相册。照片按拍摄日期自动排成时间线，按天分组，比系统相册更直观、更简洁。支持未签名 IPA、源码包与网盘下载。">
 <style>
 :root{
@@ -188,14 +188,14 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
     <p class="lede">告别原生相册错综复杂的排列方式，用时间排序，简洁高效。<b>打开就是时间，往上滑就是过去。</b></p>
 
     <div class="meta">
-      <span>版本 3.0（Build 43）</span>
+      <span>版本 3.0（Build 45）</span>
       <span>iOS 26.0 及以上</span>
       <span>未签名 · 需自签</span>
     </div>
 
     <div class="cta" id="download">
       <a class="btn glass-blue btn-primary" id="dl-primary" rel="noopener"
-         href="./files/TimeAlbum-3.0-b43-unsigned.ipa" download="TimeAlbum-3.0-b43-unsigned.ipa">
+         href="./files/TimeAlbum-3.0-b45-unsigned.ipa" download="TimeAlbum-3.0-b45-unsigned.ipa">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>
         <span>下载 iOS 版</span>
       </a>
@@ -205,7 +205,7 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
         <span>网盘下载</span>
       </a>
       <a class="btn glass btn-ghost" id="dl-source" rel="noopener"
-         href="./files/TimeAlbum-3.0-b43-source.zip" download="TimeAlbum-3.0-b43-source.zip">下载源码包</a>
+         href="./files/TimeAlbum-3.0-b45-source.zip" download="TimeAlbum-3.0-b45-source.zip">下载源码包</a>
     </div>
     <p class="hint">未签名，需用 Sideloadly / AltStore / TrollStore 自签；网盘里的包与 GitHub 一致，提取码已写在链接里</p>
   </section>
@@ -336,7 +336,24 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
 
   <div class="block">
     <div class="card">
-      <div class="row"><span class="k">3.0 · Build 43</span><span class="v">2026-12-21 · 最新</span></div>
+      <div class="row"><span class="k">3.0 · Build 45</span><span class="v">2026-12-29 · 最新</span></div>
+      <ul class="notes">
+        <li><b>顶栏日期胶囊回归</b>：回到「日 / 日期 / 周几」的胶囊，点一下按 日 → 月 → 年 → 全部 循环切粒度。</li>
+        <li><b>右侧索引条加粗＋跟手</b>：常态 5pt → 8pt，按住膨胀到 16pt 并带光晕；拖动改为 1:1 贴手指，不再按分组格点跳。</li>
+        <li><b>设置页分段控件改液态玻璃</b>：外观、网格两处换成原生 <code>glassEffect</code> 玻璃轨道 + 选中项玻璃滑块，切换时滑块流动，按下微微鼓起。</li>
+        <li><b>网格列数标签</b>：恢复成「3 列…8 列」，不再是纯数字。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="row"><span class="k">3.0 · Build 44</span><span class="v">2026-12-29</span></div>
+      <ul class="notes">
+        <li><b>删掉「主界面模糊背景」整组</b>：设置里的开关、最近一张/自定义图片、模糊半径、纯模糊/磨砂白/磨砂暗，以及主页底图模糊全部移除，四个页面统一纯色底。</li>
+        <li><b>设置页走系统分组样式</b>：左对齐大标题、可滚到悬浮底栏之上，最后一行不再被压住半行。</li>
+        <li><b>相簿页细节</b>：网格边距 14 → 16pt、顶部 6 → 8pt，标签图标换成 <code>rectangle.stack</code>。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="row"><span class="k">3.0 · Build 43</span><span class="v">2026-12-21</span></div>
       <ul class="notes">
         <li><b>欢迎页静态化</b>：去掉背景漂移、呼吸光晕和图标入场关键帧，元素固定落位，只保留翻页过渡。</li>
         <li><b>主页时间索引条</b>：右侧竖条按天定位，拖动时弹出日期气泡（日期 + 周几），松手淡出。</li>
@@ -402,14 +419,14 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
 
   <section class="files block">
     <div class="card">
-      <div class="row"><span class="k">安装包</span><span class="v"><code>TimeAlbum-3.0-b43-unsigned.ipa</code></span></div>
-      <div class="row"><span class="k">源码包</span><span class="v"><code>TimeAlbum-3.0-b43-source.zip</code></span></div>
+      <div class="row"><span class="k">安装包</span><span class="v"><code>TimeAlbum-3.0-b45-unsigned.ipa</code></span></div>
+      <div class="row"><span class="k">源码包</span><span class="v"><code>TimeAlbum-3.0-b45-source.zip</code></span></div>
       <div class="row"><span class="k">系统要求</span><span class="v">iOS 26.0 及以上</span></div>
       <div class="row"><span class="k">签名</span><span class="v">未签名，需自行签名后安装</span></div>
     </div>
     <div class="card">
       <div class="row"><span class="k">Bundle ID</span><span class="v"><code>com.example.TimeAlbum</code></span></div>
-      <div class="row"><span class="k">版本</span><span class="v"><code>3.0</code> · <code>CFBundleVersion 43</code></span></div>
+      <div class="row"><span class="k">版本</span><span class="v"><code>3.0</code> · <code>CFBundleVersion 45</code></span></div>
       <div class="row"><span class="k">技术栈</span><span class="v">SwiftUI + PhotoKit，纯本地</span></div>
       <div class="row"><span class="k">源码内容</span><span class="v">含 <code>TimeAlbum/</code> 与 <code>TimeAlbum.xcodeproj</code></span></div>
     </div>
@@ -419,7 +436,7 @@ footer .who{font-size:13.4px;color:var(--ink-2);font-weight:600}
 
   <footer>
     <p class="who">相册 · TimeAlbum</p>
-    <p>3.0 (Build 43) · 本地处理，不上传</p>
+    <p>3.0 (Build 45) · 本地处理，不上传</p>
     <p>Made for iPhone · 适配深色模式</p>
   </footer>
 

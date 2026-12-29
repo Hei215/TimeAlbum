@@ -106,13 +106,14 @@ struct ContentView: View {
     // 右侧时间索引条拖动状态
     @State private var indexDragIndex: Int?
     @State private var indexBubbleVisible = false
+    /// 手指按住 / 拖动索引条：滑块膨胀，松手回落
+    @State private var indexPressing = false
+    /// 拖动时滑块按手指的连续位置走（不再吸附到分组格点），松手才回到实际停留的分组
+    @State private var indexDragProgress: CGFloat?
 
     // 设置项
     @AppStorage(TAKeys.columns) private var settingColumns = 5
     @AppStorage(TAKeys.showDuration) private var showDuration = true
-    @AppStorage(TAKeys.mainBlur) private var mainBlur = true
-    @AppStorage(TAKeys.mainSource) private var mainSource = 0
-    @AppStorage(TAKeys.mainAssetID) private var mainAssetID = ""
 
     // 时间索引条拖动状态
 
@@ -327,17 +328,6 @@ struct ContentView: View {
         }
     }
 
-    /// 主界面背景底图：设置里选了「自定义图片」就用那张，否则用最近一张照片
-    private var mainBackdropAsset: PHAsset? {
-        // 未授权阶段不碰 PhotoKit，避免在欢迎页之前被系统抢弹权限框
-        guard photoManager.authorizationStatus != .notDetermined else { return nil }
-        if mainSource == 1, !mainAssetID.isEmpty,
-           let custom = PHAsset.fetchAssets(withLocalIdentifiers: [mainAssetID], options: nil).firstObject {
-            return custom
-        }
-        return photoManager.allAssets.first
-    }
-
     /// 多选里的照片（按选中顺序无所谓，PhotoKit 只认 asset）
     private var selectedAssets: [PHAsset] {
         guard !selectedIDs.isEmpty else { return [] }
@@ -402,10 +392,10 @@ struct ContentView: View {
 
             NavigationStack {
                 AlbumsView(photoManager: photoManager)
-                    .navigationTitle("全部相簿")
-                    .navigationBarTitleDisplayMode(.inline)
+                    .navigationTitle("相簿")
+                    .navigationBarTitleDisplayMode(.large)
             }
-            .tabItem { Label("相簿", systemImage: "square.stack.3d.up") }
+            .tabItem { Label("相簿", systemImage: "rectangle.stack") }
             .tag(1)
 
             NavigationStack {
@@ -468,7 +458,7 @@ struct ContentView: View {
         // 模糊背景必须放在这一页的内部 ZStack 最底层：
         // TabView 每页自带不透明的 systemBackground，挂在外层 .background 上会被整层盖掉。
         ZStack(alignment: .bottom) {
-            MainBlurBackground(asset: mainBackdropAsset)
+            Color(uiColor: .systemBackground)
                 .ignoresSafeArea()
             if searchActive {
                 searchPage
@@ -747,44 +737,93 @@ struct ContentView: View {
     }
 
     private func indexBar(scrollProxy: ScrollViewProxy, height: CGFloat) -> some View {
-        let n = groupedPhotos.count
+        let n = max(1, groupedPhotos.count)
         let barBlue = Color(red: 0.0, green: 0.48, blue: 1.0)
-        return VStack(spacing: 6) {
+        // 滑块高度：够手指按住，又不至于占满整条轨道
+        let thumbHeight: CGFloat = 46
+        // 不在拖动时，滑块位置跟随列表实际滚动到的日期；拖动中 1:1 跟手指
+        let restingIndex = groupedPhotos.firstIndex { $0.id == visibleGroupID } ?? 0
+        let restingProgress = n > 1 ? CGFloat(restingIndex) / CGFloat(n - 1) : 0
+        let progress = indexDragProgress ?? restingProgress
+        // 滑块尺寸：静止也要有存在感，按住再膨胀一档
+        let trackWidth: CGFloat = 6
+        let thumbWidth: CGFloat = indexPressing ? 16 : 8
+        // 轨道撑满可用高度，只在上下给箭头留一点空间
+        let trackHeight = max(200, height - 140)
+
+        return VStack(spacing: 4) {
             Image(systemName: "arrow.up")
                 .font(.system(size: 9, weight: .semibold))
-            Capsule()
-                .fill(.primary.opacity(0.12))
-                .frame(width: 6, height: max(60, height * 0.32))
-                .overlay(alignment: .top) {
+            GeometryReader { barGeo in
+                let h = barGeo.size.height
+                let travel = max(1, h - thumbHeight)
+                ZStack(alignment: .top) {
                     Capsule()
-                        .fill(barBlue.opacity(0.85))
-                        .frame(height: 26)
+                        .fill(.primary.opacity(0.12))
+                        .frame(width: trackWidth, height: h)
+                    Capsule()
+                        .fill(barBlue)
+                        .frame(width: thumbWidth, height: thumbHeight)
+                        // 膨胀用很短的弹簧：只在拖动手势真正开始时的那一下有弹性，
+                        // 拖动过程中宽度保持不变，避免和手指位置抢动画时间轴（那就是「不跟手」）
+                        .animation(.spring(response: 0.16, dampingFraction: 0.66), value: indexPressing)
+                        .shadow(color: barBlue.opacity(indexPressing ? 0.45 : 0.18),
+                                radius: indexPressing ? 8 : 3, y: 0)
+                        .offset(y: travel * progress)
                 }
+                .frame(width: 30, height: h, alignment: .top)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            if !indexPressing {
+                                indexPressing = true
+                                IndexFeedback.impact(.light, intensity: 0.55)
+                            }
+                            guard n > 1 else {
+                                indexBubbleVisible = true
+                                return
+                            }
+                            // 手指位置换算成滑块中心位置，再映射到日期分组
+                            let y = min(max(0, value.location.y - thumbHeight / 2), travel)
+                            let ratio = min(1, max(0, y / travel))
+                            // 滑块立刻跟到手指位置，不等分组吸附
+                            indexDragProgress = ratio
+                            let idx = min(n - 1, max(0, Int((ratio * CGFloat(n - 1)).rounded())))
+                            if idx != indexDragIndex {
+                                indexDragIndex = idx
+                                // 每跨过一个日期分组给一次轻微「嗒」，手指不用看屏也知道走到哪了
+                                IndexFeedback.selection()
+                                scrollProxy.scrollTo(groupedPhotos[idx].id, anchor: .top)
+                            }
+                            indexBubbleVisible = true
+                        }
+                        .onEnded { _ in
+                            indexPressing = false
+                            IndexFeedback.impact(.soft, intensity: 0.5)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                                indexBubbleVisible = false
+                                indexDragIndex = nil
+                                indexDragProgress = nil
+                            }
+                        }
+                )
+            }
+            .frame(width: 30, height: trackHeight)
             Image(systemName: "arrow.down")
                 .font(.system(size: 9, weight: .semibold))
         }
         .foregroundStyle(.secondary)
         .padding(.vertical, 10)
-        .padding(.horizontal, 6)
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    guard n > 1 else { return }
-                    let ratio = min(1, max(0, value.location.y / max(1, height)))
-                    let idx = min(n - 1, Int(ratio * CGFloat(n - 1)))
-                    if idx != indexDragIndex {
-                        indexDragIndex = idx
-                        scrollProxy.scrollTo(groupedPhotos[idx].id, anchor: .top)
-                    }
-                    indexBubbleVisible = true
-                }
-                .onEnded { _ in
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                        indexBubbleVisible = false
-                    }
-                }
-        )
+        .padding(.horizontal, 2)
+        .frame(maxHeight: .infinity, alignment: .center)
+        .onAppear {
+            IndexFeedback.prepare()
+            #if DEBUG
+            // 截图用：强制按住态，方便比对滑块变粗前后的样子
+            if ProcessInfo.processInfo.environment["TA_INDEX_PRESS"] == "1" { indexPressing = true }
+            #endif
+        }
     }
 
     /// 双指捏合：捏开 = 图变大（列变少），捏拢 = 图变小（列变多）
@@ -952,8 +991,7 @@ struct ContentView: View {
                     .buttonStyle(.plain)
                 }
             } else {
-                // 时间：与右侧按钮同一套材质、同一高度
-                // 点一下循环切换 日 → 月 → 年 → 全部（替代原来底部那排「年 月 日 全部」）
+                // 时间：日 / 月 / 年 / 全部 的切换，点一下循环换一个粒度
                 Button { cycleGroupMode() } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(groupMode.rawValue)
@@ -1924,5 +1962,41 @@ private struct Triangle: Shape {
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
         path.closeSubpath()
         return path
+    }
+}
+
+// MARK: - 索引条触感反馈
+//
+// 只做手指能感知的最小反馈：按住一下轻震，跨日期分组时一次「嗒」，松手回弹一下。
+// 生成器常驻复用（每次新建会重新 prepare，第一下手感发飘），并提前 prepare 降低延迟。
+
+enum IndexFeedback {
+    private static let selectionGen = UISelectionFeedbackGenerator()
+    private static let lightGen = UIImpactFeedbackGenerator(style: .light)
+    private static let softGen = UIImpactFeedbackGenerator(style: .soft)
+
+    static func prepare() {
+        selectionGen.prepare()
+        lightGen.prepare()
+        softGen.prepare()
+    }
+
+    static func selection() {
+        selectionGen.selectionChanged()
+        selectionGen.prepare()
+    }
+
+    static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle, intensity: CGFloat) {
+        switch style {
+        case .light:
+            lightGen.impactOccurred(intensity: intensity)
+            lightGen.prepare()
+        case .soft:
+            softGen.impactOccurred(intensity: intensity)
+            softGen.prepare()
+        default:
+            lightGen.impactOccurred(intensity: intensity)
+            lightGen.prepare()
+        }
     }
 }
